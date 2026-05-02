@@ -1,0 +1,20 @@
+{
+  "name": "@worklog/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/apps/api/src/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run --pool=threads --poolOptions.threads.singleThread=true"
+  },
+  "dependencies": {
+    "@worklog/shared": "workspace:*",
+    "drizzle-orm": "^0.43.1",
+    "fastify": "^5.3.3",
+    "postgres": "^3.4.9"
+  }
+}

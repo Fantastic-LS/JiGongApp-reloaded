@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Worklog",
+    "slug": "worklog",
+    "scheme": "worklog",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

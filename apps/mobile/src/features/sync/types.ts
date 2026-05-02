@@ -1,0 +1,93 @@
+import type {
+  SyncEntityTypeInput,
+  SyncMutationInput,
+  SyncMutationResultInput,
+  SyncOperationTypeInput,
+  SyncStatus,
+  WorkUnit
+} from "@worklog/shared";
+
+export type LocalSyncOperation = SyncMutationInput & {
+  id: string;
+  status: SyncStatus;
+  errorMessage: string | null;
+  attemptCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type LocalSyncSummary = {
+  lastSuccessfulSyncAt: string | null;
+  lastPullCursor: string | null;
+  pendingCount: number;
+  failedCount: number;
+  conflictCount: number;
+};
+
+export type SyncRunResult = {
+  pushedCount: number;
+  pulledWorkers: number;
+  pulledWorkLogs: number;
+  failedCount: number;
+  conflictCount: number;
+  lastSuccessfulSyncAt: string | null;
+};
+
+export type SyncPushResponse = {
+  results: SyncMutationResultInput[];
+  serverTime: string;
+};
+
+export type PulledWorker = {
+  id: string;
+  companyId: string;
+  name: string;
+  phone: string | null;
+  ownerMemberId: string | null;
+  remark: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  serverVersion: number;
+};
+
+export type PulledWorkLog = {
+  id: string;
+  companyId: string;
+  workerId: string;
+  workDate: string;
+  workUnit: WorkUnit;
+  remark: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  serverVersion: number;
+};
+
+export type SyncPullResponse = {
+  workers: PulledWorker[];
+  workLogs: PulledWorkLog[];
+  serverTime: string;
+  nextCursor: string;
+};
+
+export type SyncOperationRow = {
+  id: string;
+  client_mutation_id: string;
+  company_id: string | null;
+  entity_type: SyncEntityTypeInput;
+  entity_id: string;
+  operation: SyncOperationTypeInput;
+  payload: string;
+  base_server_version: number | null;
+  status: SyncStatus;
+  error_message: string | null;
+  attempt_count: number;
+  last_attempt_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
