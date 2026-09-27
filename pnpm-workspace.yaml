@@ -1,3 +1,6 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Keep pnpm virtual-store package directory names short for Windows native builds.
+virtualStoreDirMaxLength: 40

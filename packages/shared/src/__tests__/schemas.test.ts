@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   changePasswordSchema,
+  batchCreateWorkLogsSchema,
   createWorkLogSchema,
   invitationStatusSchema,
   localBackupFileSchema,
@@ -67,15 +68,47 @@ describe("shared validation schemas", () => {
         workerId: "worker-1",
         workDate: "2026-05-01",
         workUnit: "FULL_DAY",
-        remark: "  historical entry  "
+        remark: "  historical entry  ",
+        correctionReason: "  核对纸面考勤  "
       })
     ).toEqual({
       companyId: "company-1",
       workerId: "worker-1",
       workDate: "2026-05-01",
       workUnit: "FULL_DAY",
-      remark: "historical entry"
+      remark: "historical entry",
+      correctionReason: "核对纸面考勤"
     });
+    expect(() =>
+      createWorkLogSchema.parse({
+        companyId: "company-1",
+        workerId: "worker-1",
+        workDate: "2026-05-01",
+        workUnit: "FULL_DAY",
+        remark: "historical entry"
+      })
+    ).toThrow(/历史日期补记必须填写原因/);
+    for (const correctionReason of ["   ", "短"]) {
+      expect(() =>
+        createWorkLogSchema.parse({
+          companyId: "company-1",
+          workerId: "worker-1",
+          workDate: "2026-05-01",
+          workUnit: "FULL_DAY",
+          correctionReason
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      batchCreateWorkLogsSchema.parse({
+        companyId: "company-1",
+        workerIds: ["worker-1"],
+        workDates: ["2026-05-01"],
+        workUnit: "FULL_DAY",
+        remark: "normal remark",
+        correctionReason: "   "
+      })
+    ).toThrow();
     expect(
       updateWorkLogSchema.parse({
         remark: ""

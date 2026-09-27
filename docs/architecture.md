@@ -62,7 +62,7 @@ API 负责账号、公司、权限、云同步和服务端业务校验：
 
 服务端不得相信移动端传入的角色或权限结果。
 
-当前 API 已为 auth 与 company/member/invitation 提供可选 PostgreSQL repository，分别通过 `AUTH_REPOSITORY_MODE=postgres` 和 `COMPANY_REPOSITORY_MODE=postgres` 启用。worker、work-log、sync、export、backup 仍需继续迁移，生产发布不得依赖内存仓储。
+当前 API 已为 auth、company/member/invitation、worker/work-log/sync 提供可选 PostgreSQL repository，分别通过 `AUTH_REPOSITORY_MODE=postgres`、`COMPANY_REPOSITORY_MODE=postgres` 和 `BUSINESS_REPOSITORY_MODE=postgres` 启用。`statistics`、`exports`、`backups` 已补成真实服务路径，但仍需真实 PostgreSQL 集成验证与发布链路验证。
 
 ## API 模块
 

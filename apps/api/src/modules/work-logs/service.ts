@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
+
 import {
   canCreateWorkLog,
   canDeleteWorkLog,
   canEditWorkLog,
   canViewWorker,
+  isHistoricalBusinessDate,
+  type BatchCreateWorkLogsInput,
   type CreateWorkLogInput,
+  type WorkLogAuditListFilterInput,
   type UpdateWorkLogInput,
   type WorkLogListFilterInput
 } from "@worklog/shared";
@@ -45,6 +50,8 @@ export class WorkLogsService {
         "GET /api/work-logs",
         "GET /api/work-logs/list?companyId=...",
         "POST /api/work-logs",
+        "POST /api/work-logs/batch",
+        "GET /api/work-logs/audit",
         "GET /api/work-logs/:workLogId",
         "PATCH /api/work-logs/:workLogId",
         "DELETE /api/work-logs/:workLogId"
@@ -78,25 +85,38 @@ export class WorkLogsService {
       repositoryFilter.endDate = filter.endDate;
     }
 
-    return this.repository
-      .listCompanyWorkLogs(repositoryFilter)
-      .filter((workLog) => {
-        const worker = this.workerRepository.findWorkerById(workLog.workerId);
-        return Boolean(
-          worker &&
-            !worker.deletedAt &&
-            canViewWorker(actor.role, worker.ownerMemberId, actor.id)
-        );
-      })
-      .map((workLog) => this.repository.toPublicWorkLog(workLog));
+    const workLogs = await this.repository.listCompanyWorkLogs(repositoryFilter);
+    const visible: PublicWorkLog[] = [];
+
+    for (const workLog of workLogs) {
+      const worker = await this.workerRepository.findWorkerById(workLog.workerId);
+
+      if (
+        worker &&
+        !worker.deletedAt &&
+        canViewWorker(actor.role, worker.ownerMemberId, actor.id)
+      ) {
+        visible.push(this.repository.toPublicWorkLog(workLog));
+      }
+    }
+
+    return visible;
   }
 
   async createWorkLog(
     currentUser: AuthenticatedUser,
     input: CreateWorkLogInput
   ): Promise<PublicWorkLog> {
+    const reason = input.correctionReason?.trim() || null;
+    if (isHistoricalBusinessDate(input.workDate) && (!reason || reason.length < 5)) {
+      throw new ApiError(
+        400,
+        "CORRECTION_REASON_REQUIRED",
+        "Historical work logs require a correction reason of at least 5 characters"
+      );
+    }
     const actor = await this.requireCompanyMember(input.companyId, currentUser.id);
-    const worker = this.requireWorker(input.workerId);
+    const worker = await this.requireWorker(input.workerId);
 
     if (worker.companyId !== input.companyId) {
       throw new ApiError(400, "WORKER_COMPANY_MISMATCH", "Worker is not in this company");
@@ -106,28 +126,181 @@ export class WorkLogsService {
       throw new ApiError(403, "PERMISSION_DENIED", "Cannot create work log for this worker");
     }
 
-    this.assertNoDuplicate(worker.id, input.workDate);
+    await this.assertNoDuplicate(worker.id, input.workDate);
 
     return this.repository.toPublicWorkLog(
-      this.repository.createWorkLog({
+      await this.repository.createWorkLog({
         companyId: input.companyId,
         workerId: worker.id,
         workDate: input.workDate,
         workUnit: input.workUnit,
         remark: input.remark ?? null,
-        currentUserId: currentUser.id
+        currentUserId: currentUser.id,
+        correctionReason: reason
       })
     );
+  }
+
+  async createBatchWorkLogs(
+    currentUser: AuthenticatedUser,
+    input: BatchCreateWorkLogsInput
+  ) {
+    const reason = input.correctionReason.trim();
+    if (reason.length < 5) {
+      throw new ApiError(
+        400,
+        "CORRECTION_REASON_REQUIRED",
+        "Batch work logs require a correction reason of at least 5 characters"
+      );
+    }
+    const actor = await this.requireCompanyMember(input.companyId, currentUser.id);
+    const batchId = randomUUID();
+    const workers = await Promise.all(
+      input.workerIds.map(async (workerId) => {
+        try {
+          const worker = await this.requireWorker(workerId);
+          if (worker.companyId !== input.companyId) {
+            throw new ApiError(
+              400,
+              "WORKER_COMPANY_MISMATCH",
+              "Worker is not in this company"
+            );
+          }
+          if (!canCreateWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
+            throw new ApiError(
+              403,
+              "PERMISSION_DENIED",
+              "Cannot create work log for this worker"
+            );
+          }
+          return { worker, error: null as string | null };
+        } catch (error) {
+          return {
+            worker: null,
+            error: error instanceof Error ? error.message : "Worker validation failed"
+          };
+        }
+      })
+    );
+    const created: Array<{
+      workerId: string;
+      workerName: string;
+      workDate: string;
+      workLog: PublicWorkLog;
+    }> = [];
+    const skipped: Array<{
+      workerId: string;
+      workerName: string;
+      workDate: string;
+      existingWorkLogId: string;
+      reason: string;
+    }> = [];
+    const failed: Array<{
+      workerId: string;
+      workerName: string;
+      workDate: string;
+      reason: string;
+    }> = [];
+
+    for (let workerIndex = 0; workerIndex < input.workerIds.length; workerIndex += 1) {
+      const workerId = input.workerIds[workerIndex]!;
+      const check = workers[workerIndex]!;
+      for (const workDate of input.workDates) {
+        if (!check.worker || check.error) {
+          failed.push({
+            workerId,
+            workerName: check.worker?.name ?? workerId,
+            workDate,
+            reason: check.error ?? "Worker is unavailable"
+          });
+          continue;
+        }
+
+        try {
+          const duplicate = await this.repository.findActiveByWorkerDate(
+            check.worker.id,
+            workDate
+          );
+          if (duplicate) {
+            skipped.push({
+              workerId: check.worker.id,
+              workerName: check.worker.name,
+              workDate,
+              existingWorkLogId: duplicate.id,
+              reason: "A work log already exists for this worker and date; existing data was preserved"
+            });
+            continue;
+          }
+
+          const workLog = await this.repository.createWorkLog({
+            companyId: input.companyId,
+            workerId: check.worker.id,
+            workDate,
+            workUnit: input.workUnit,
+            remark: input.remark ?? null,
+            currentUserId: currentUser.id,
+            correctionReason: reason,
+            batchId
+          });
+          created.push({
+            workerId: check.worker.id,
+            workerName: check.worker.name,
+            workDate,
+            workLog: this.repository.toPublicWorkLog(workLog)
+          });
+        } catch (error) {
+          failed.push({
+            workerId: check.worker.id,
+            workerName: check.worker.name,
+            workDate,
+            reason:
+              error instanceof Error
+                ? error.message
+                : "The work log could not be saved"
+          });
+        }
+      }
+    }
+
+    return { batchId, created, skipped, failed };
+  }
+
+  async listAuditEvents(
+    currentUser: AuthenticatedUser,
+    filter: WorkLogAuditListFilterInput
+  ) {
+    const actor = await this.requireCompanyMember(filter.companyId, currentUser.id);
+    const workers = await this.workerRepository.listCompanyWorkers(filter.companyId);
+    const visibleWorkerIds = workers
+      .filter((worker) => !worker.deletedAt)
+      .filter((worker) =>
+        canViewWorker(actor.role, worker.ownerMemberId, actor.id)
+      )
+      .map((worker) => worker.id);
+
+    if (filter.workerId && !visibleWorkerIds.includes(filter.workerId)) {
+      throw new ApiError(403, "PERMISSION_DENIED", "Cannot view audit events for this worker");
+    }
+    const events = await this.repository.listWorkLogAuditEvents(
+      filter.companyId,
+      filter.workerId
+    );
+
+    return events
+      .filter((event) => visibleWorkerIds.includes(event.targetWorkerId))
+      .map((event) => this.repository.toPublicWorkLogAuditEvent(event));
   }
 
   async getWorkLogDetail(
     currentUser: AuthenticatedUser,
     workLogId: string
   ): Promise<PublicWorkLog> {
-    const workLog = this.requireWorkLog(workLogId);
+    const workLog = await this.requireWorkLog(workLogId);
     const { actor } = await this.requireActorForWorkLog(currentUser, workLog);
 
-    if (!canViewWorker(actor.role, this.requireWorker(workLog.workerId).ownerMemberId, actor.id)) {
+    const worker = await this.requireWorker(workLog.workerId);
+
+    if (!canViewWorker(actor.role, worker.ownerMemberId, actor.id)) {
       throw new ApiError(403, "PERMISSION_DENIED", "Cannot view this work log");
     }
 
@@ -139,7 +312,15 @@ export class WorkLogsService {
     workLogId: string,
     input: UpdateWorkLogInput
   ): Promise<PublicWorkLog> {
-    const workLog = this.requireWorkLog(workLogId);
+    const reason = input.correctionReason?.trim();
+    if (!reason || reason.length < 5) {
+      throw new ApiError(
+        400,
+        "CORRECTION_REASON_REQUIRED",
+        "Editing a work log requires a correction reason of at least 5 characters"
+      );
+    }
+    const workLog = await this.requireWorkLog(workLogId);
     const { actor, worker } = await this.requireActorForWorkLog(currentUser, workLog);
 
     if (!canEditWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
@@ -147,15 +328,17 @@ export class WorkLogsService {
     }
 
     const nextWorkDate = input.workDate ?? workLog.workDate;
-    this.assertNoDuplicate(worker.id, nextWorkDate, workLog.id);
+    await this.assertNoDuplicate(worker.id, nextWorkDate, workLog.id);
 
     const updateInput: {
       workDate?: string;
       workUnit?: WorkLogRecord["workUnit"];
       remark?: string | null;
       currentUserId: string;
+      correctionReason: string;
     } = {
-      currentUserId: currentUser.id
+      currentUserId: currentUser.id,
+      correctionReason: reason
     };
 
     if (input.workDate !== undefined) {
@@ -171,15 +354,24 @@ export class WorkLogsService {
     }
 
     return this.repository.toPublicWorkLog(
-      this.repository.updateWorkLog(workLog, updateInput)
+      await this.repository.updateWorkLog(workLog, updateInput)
     );
   }
 
   async deleteWorkLog(
     currentUser: AuthenticatedUser,
-    workLogId: string
+    workLogId: string,
+    correctionReason: string
   ): Promise<PublicWorkLog> {
-    const workLog = this.requireWorkLog(workLogId);
+    const reason = correctionReason.trim();
+    if (reason.length < 5) {
+      throw new ApiError(
+        400,
+        "CORRECTION_REASON_REQUIRED",
+        "Deleting a work log requires a correction reason of at least 5 characters"
+      );
+    }
+    const workLog = await this.requireWorkLog(workLogId);
     const { actor, worker } = await this.requireActorForWorkLog(currentUser, workLog);
 
     if (!canDeleteWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
@@ -187,16 +379,16 @@ export class WorkLogsService {
     }
 
     return this.repository.toPublicWorkLog(
-      this.repository.softDeleteWorkLog(workLog, currentUser.id)
+      await this.repository.softDeleteWorkLog(workLog, currentUser.id, reason)
     );
   }
 
-  private assertNoDuplicate(
+  private async assertNoDuplicate(
     workerId: string,
     workDate: string,
     excludeWorkLogId?: string
-  ): void {
-    const duplicate = this.repository.findActiveByWorkerDate(
+  ): Promise<void> {
+    const duplicate = await this.repository.findActiveByWorkerDate(
       workerId,
       workDate,
       excludeWorkLogId
@@ -216,7 +408,7 @@ export class WorkLogsService {
     workLog: WorkLogRecord
   ): Promise<{ actor: CompanyMemberRecord; worker: WorkerRecord }> {
     const actor = await this.requireCompanyMember(workLog.companyId, currentUser.id);
-    const worker = this.requireWorker(workLog.workerId);
+    const worker = await this.requireWorker(workLog.workerId);
 
     return { actor, worker };
   }
@@ -238,8 +430,8 @@ export class WorkLogsService {
     return member;
   }
 
-  private requireWorker(workerId: string): WorkerRecord {
-    const worker = this.workerRepository.findWorkerById(workerId);
+  private async requireWorker(workerId: string): Promise<WorkerRecord> {
+    const worker = await this.workerRepository.findWorkerById(workerId);
 
     if (!worker || worker.deletedAt) {
       throw new ApiError(404, "WORKER_NOT_FOUND", "Worker does not exist or has been deleted");
@@ -248,8 +440,8 @@ export class WorkLogsService {
     return worker;
   }
 
-  private requireWorkLog(workLogId: string): WorkLogRecord {
-    const workLog = this.repository.findWorkLogById(workLogId);
+  private async requireWorkLog(workLogId: string): Promise<WorkLogRecord> {
+    const workLog = await this.repository.findWorkLogById(workLogId);
 
     if (!workLog || workLog.deletedAt) {
       throw new ApiError(

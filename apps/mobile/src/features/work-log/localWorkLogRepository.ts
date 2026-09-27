@@ -2,8 +2,14 @@ import * as SQLite from "expo-sqlite";
 import { SyncStatus, type WorkUnit } from "@worklog/shared";
 
 import { notifyLocalMutation } from "@/features/sync/syncEvents";
+import { withTransaction } from "@/db/transaction";
 
-import type { LocalWorkLog, WorkLogListFilters } from "./types";
+import type {
+  LocalWorkLog,
+  LocalWorkLogAuditEvent,
+  LocalWorkLogAuditValue,
+  WorkLogListFilters
+} from "./types";
 
 type WorkLogRow = {
   id: string;
@@ -21,6 +27,21 @@ type WorkLogRow = {
   sync_status: SyncStatus;
 };
 
+type WorkLogAuditRow = {
+  id: string;
+  company_id: string;
+  work_log_id: string;
+  batch_id: string | null;
+  operator_id: string;
+  target_worker_id: string;
+  work_date: string;
+  operation_type: "CREATE" | "UPDATE" | "DELETE";
+  before_value: string | null;
+  after_value: string | null;
+  reason: string | null;
+  created_at: string;
+};
+
 type CreateWorkLogInput = {
   companyId: string;
   workerId: string;
@@ -28,6 +49,8 @@ type CreateWorkLogInput = {
   workUnit: WorkUnit;
   remark: string | null;
   currentUserId: string;
+  correctionReason: string | null;
+  batchId?: string | null;
 };
 
 type UpdateWorkLogInput = {
@@ -36,6 +59,7 @@ type UpdateWorkLogInput = {
   workUnit?: WorkUnit;
   remark?: string | null;
   currentUserId: string;
+  correctionReason: string;
 };
 
 type SyncOperationInput = {
@@ -116,6 +140,27 @@ async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           ON work_logs(company_id, work_date);
         CREATE INDEX IF NOT EXISTS work_logs_worker_date_idx
           ON work_logs(worker_id, work_date);
+        CREATE UNIQUE INDEX IF NOT EXISTS work_logs_worker_date_active_idx
+          ON work_logs(worker_id, work_date)
+          WHERE deleted_at IS NULL;
+        CREATE TABLE IF NOT EXISTS work_log_audit_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          company_id TEXT NOT NULL,
+          work_log_id TEXT NOT NULL,
+          batch_id TEXT,
+          operator_id TEXT NOT NULL,
+          target_worker_id TEXT NOT NULL,
+          work_date TEXT NOT NULL,
+          operation_type TEXT NOT NULL,
+          before_value TEXT,
+          after_value TEXT,
+          reason TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS work_log_audit_company_date_idx
+          ON work_log_audit_events(company_id, work_date);
+        CREATE INDEX IF NOT EXISTS work_log_audit_worker_date_idx
+          ON work_log_audit_events(target_worker_id, work_date);
         CREATE TABLE IF NOT EXISTS sync_operations (
           id TEXT PRIMARY KEY NOT NULL,
           client_mutation_id TEXT NOT NULL UNIQUE,
@@ -181,6 +226,71 @@ async function enqueueWorkLogSyncOperation(
       input.now
     ]
   );
+}
+
+function toAuditValue(workLog: LocalWorkLog): LocalWorkLogAuditValue {
+  return {
+    workDate: workLog.workDate,
+    workUnit: workLog.workUnit,
+    remark: workLog.remark
+  };
+}
+
+async function insertAuditEvent(
+  db: SQLite.SQLiteDatabase,
+  event: LocalWorkLogAuditEvent
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO work_log_audit_events (
+      id,
+      company_id,
+      work_log_id,
+      batch_id,
+      operator_id,
+      target_worker_id,
+      work_date,
+      operation_type,
+      before_value,
+      after_value,
+      reason,
+      created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      event.id,
+      event.companyId,
+      event.workLogId,
+      event.batchId,
+      event.operatorId,
+      event.targetWorkerId,
+      event.workDate,
+      event.operationType,
+      event.beforeValue ? JSON.stringify(event.beforeValue) : null,
+      event.afterValue ? JSON.stringify(event.afterValue) : null,
+      event.reason,
+      event.createdAt
+    ]
+  );
+}
+
+function mapAuditEvent(row: WorkLogAuditRow): LocalWorkLogAuditEvent {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    workLogId: row.work_log_id,
+    batchId: row.batch_id,
+    operatorId: row.operator_id,
+    targetWorkerId: row.target_worker_id,
+    workDate: row.work_date,
+    operationType: row.operation_type,
+    beforeValue: row.before_value
+      ? (JSON.parse(row.before_value) as LocalWorkLogAuditValue)
+      : null,
+    afterValue: row.after_value
+      ? (JSON.parse(row.after_value) as LocalWorkLogAuditValue)
+      : null,
+    reason: row.reason,
+    createdAt: row.created_at
+  };
 }
 
 async function loadWorkLogById(
@@ -267,45 +377,69 @@ export const localWorkLogRepository = {
       serverVersion: 0,
       syncStatus: SyncStatus.PENDING
     };
-
-    await db.runAsync(
-      `INSERT INTO work_logs (
-        id,
-        company_id,
-        worker_id,
-        work_date,
-        work_unit,
-        remark,
-        created_by,
-        updated_by,
-        created_at,
-        updated_at,
-        deleted_at,
-        server_version,
-        sync_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-      [
-        workLog.id,
-        workLog.companyId,
-        workLog.workerId,
-        workLog.workDate,
-        workLog.workUnit,
-        workLog.remark,
-        workLog.createdBy,
-        workLog.updatedBy,
-        workLog.createdAt,
-        workLog.updatedAt,
-        workLog.serverVersion,
-        workLog.syncStatus
-      ]
-    );
-    await enqueueWorkLogSyncOperation(db, {
+    const auditEvent: LocalWorkLogAuditEvent = {
+      id: createClientId("worklogaudit"),
       companyId: workLog.companyId,
-      entityId: workLog.id,
-      operation: "CREATE",
-      payload: workLog,
-      baseServerVersion: 0,
-      now
+      workLogId: workLog.id,
+      batchId: input.batchId ?? null,
+      operatorId: input.currentUserId,
+      targetWorkerId: workLog.workerId,
+      workDate: workLog.workDate,
+      operationType: "CREATE",
+      beforeValue: null,
+      afterValue: toAuditValue(workLog),
+      reason: input.correctionReason,
+      createdAt: now
+    };
+
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `INSERT INTO work_logs (
+          id,
+          company_id,
+          worker_id,
+          work_date,
+          work_unit,
+          remark,
+          created_by,
+          updated_by,
+          created_at,
+          updated_at,
+          deleted_at,
+          server_version,
+          sync_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        [
+          workLog.id,
+          workLog.companyId,
+          workLog.workerId,
+          workLog.workDate,
+          workLog.workUnit,
+          workLog.remark,
+          workLog.createdBy,
+          workLog.updatedBy,
+          workLog.createdAt,
+          workLog.updatedAt,
+          workLog.serverVersion,
+          workLog.syncStatus
+        ]
+      );
+      await insertAuditEvent(db, auditEvent);
+      await enqueueWorkLogSyncOperation(db, {
+        companyId: workLog.companyId,
+        entityId: workLog.id,
+        operation: "CREATE",
+        payload: {
+          ...workLog,
+          auditEvent: {
+            id: auditEvent.id,
+            batchId: auditEvent.batchId,
+            reason: auditEvent.reason
+          }
+        },
+        baseServerVersion: 0,
+        now
+      });
     });
     notifyLocalMutation();
 
@@ -327,33 +461,57 @@ export const localWorkLogRepository = {
       updatedAt: now,
       syncStatus: SyncStatus.PENDING
     };
-
-    await db.runAsync(
-      `UPDATE work_logs
-       SET work_date = ?,
-           work_unit = ?,
-           remark = ?,
-           updated_by = ?,
-           updated_at = ?,
-           sync_status = ?
-       WHERE id = ?`,
-      [
-        nextWorkLog.workDate,
-        nextWorkLog.workUnit,
-        nextWorkLog.remark,
-        nextWorkLog.updatedBy,
-        nextWorkLog.updatedAt,
-        nextWorkLog.syncStatus,
-        nextWorkLog.id
-      ]
-    );
-    await enqueueWorkLogSyncOperation(db, {
+    const auditEvent: LocalWorkLogAuditEvent = {
+      id: createClientId("worklogaudit"),
       companyId: nextWorkLog.companyId,
-      entityId: nextWorkLog.id,
-      operation: "UPDATE",
-      payload: nextWorkLog,
-      baseServerVersion: input.workLog.serverVersion,
-      now
+      workLogId: nextWorkLog.id,
+      batchId: null,
+      operatorId: input.currentUserId,
+      targetWorkerId: nextWorkLog.workerId,
+      workDate: nextWorkLog.workDate,
+      operationType: "UPDATE",
+      beforeValue: toAuditValue(input.workLog),
+      afterValue: toAuditValue(nextWorkLog),
+      reason: input.correctionReason,
+      createdAt: now
+    };
+
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `UPDATE work_logs
+         SET work_date = ?,
+             work_unit = ?,
+             remark = ?,
+             updated_by = ?,
+             updated_at = ?,
+             sync_status = ?
+         WHERE id = ?`,
+        [
+          nextWorkLog.workDate,
+          nextWorkLog.workUnit,
+          nextWorkLog.remark,
+          nextWorkLog.updatedBy,
+          nextWorkLog.updatedAt,
+          nextWorkLog.syncStatus,
+          nextWorkLog.id
+        ]
+      );
+      await insertAuditEvent(db, auditEvent);
+      await enqueueWorkLogSyncOperation(db, {
+        companyId: nextWorkLog.companyId,
+        entityId: nextWorkLog.id,
+        operation: "UPDATE",
+        payload: {
+          ...nextWorkLog,
+          auditEvent: {
+            id: auditEvent.id,
+            batchId: auditEvent.batchId,
+            reason: auditEvent.reason
+          }
+        },
+        baseServerVersion: input.workLog.serverVersion,
+        now
+      });
     });
     notifyLocalMutation();
 
@@ -362,7 +520,8 @@ export const localWorkLogRepository = {
 
   async softDeleteWorkLog(
     workLog: LocalWorkLog,
-    currentUserId: string
+    currentUserId: string,
+    reason: string
   ): Promise<LocalWorkLog> {
     const db = await getDatabase();
     const now = new Date().toISOString();
@@ -373,32 +532,71 @@ export const localWorkLogRepository = {
       updatedAt: now,
       syncStatus: SyncStatus.PENDING
     };
+    const auditEvent: LocalWorkLogAuditEvent = {
+      id: createClientId("worklogaudit"),
+      companyId: nextWorkLog.companyId,
+      workLogId: nextWorkLog.id,
+      batchId: null,
+      operatorId: currentUserId,
+      targetWorkerId: nextWorkLog.workerId,
+      workDate: nextWorkLog.workDate,
+      operationType: "DELETE",
+      beforeValue: toAuditValue(workLog),
+      afterValue: null,
+      reason,
+      createdAt: now
+    };
 
-    await db.runAsync(
-      `UPDATE work_logs
-       SET deleted_at = ?,
-           updated_by = ?,
-           updated_at = ?,
-           sync_status = ?
-       WHERE id = ?`,
-      [
-        nextWorkLog.deletedAt,
-        nextWorkLog.updatedBy,
-        nextWorkLog.updatedAt,
-        nextWorkLog.syncStatus,
-        nextWorkLog.id
-      ]
-    );
-    await enqueueWorkLogSyncOperation(db, {
-      companyId: workLog.companyId,
-      entityId: workLog.id,
-      operation: "DELETE",
-      payload: nextWorkLog,
-      baseServerVersion: workLog.serverVersion,
-      now
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `UPDATE work_logs
+         SET deleted_at = ?,
+             updated_by = ?,
+             updated_at = ?,
+             sync_status = ?
+         WHERE id = ?`,
+        [
+          nextWorkLog.deletedAt,
+          nextWorkLog.updatedBy,
+          nextWorkLog.updatedAt,
+          nextWorkLog.syncStatus,
+          nextWorkLog.id
+        ]
+      );
+      await insertAuditEvent(db, auditEvent);
+      await enqueueWorkLogSyncOperation(db, {
+        companyId: workLog.companyId,
+        entityId: workLog.id,
+        operation: "DELETE",
+        payload: {
+          ...nextWorkLog,
+          auditEvent: {
+            id: auditEvent.id,
+            batchId: auditEvent.batchId,
+            reason: auditEvent.reason
+          }
+        },
+        baseServerVersion: workLog.serverVersion,
+        now
+      });
     });
     notifyLocalMutation();
 
     return nextWorkLog;
+  },
+
+  async listAuditEvents(
+    companyId: string,
+    workerId?: string
+  ): Promise<LocalWorkLogAuditEvent[]> {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<WorkLogAuditRow>(
+      `SELECT * FROM work_log_audit_events
+       WHERE company_id = ? ${workerId ? "AND target_worker_id = ?" : ""}
+       ORDER BY created_at DESC`,
+      workerId ? [companyId, workerId] : [companyId]
+    );
+
+    return rows.map(mapAuditEvent);
   }
 };

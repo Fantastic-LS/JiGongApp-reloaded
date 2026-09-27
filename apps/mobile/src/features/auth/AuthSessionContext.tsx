@@ -17,6 +17,7 @@ import type {
 } from "@worklog/shared";
 
 import { authApi } from "./authApi";
+import { isSessionInvalidationError } from "./sessionInvalidation";
 import { authTokenStore } from "./tokenStore";
 import type { AuthUser, VerificationCodeResponse } from "./types";
 
@@ -36,6 +37,7 @@ type AuthSessionContextValue = {
   changePassword(input: ChangePasswordInput): Promise<void>;
   logout(): Promise<void>;
   refreshCurrentSession(): Promise<void>;
+  invalidateSession(): Promise<void>;
 };
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
@@ -122,13 +124,24 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
         await clearSession();
       },
       async logout() {
+        let requestError: unknown = null;
+
         if (token) {
-          await authApi.logout(token);
+          try {
+            await authApi.logout(token);
+          } catch (error) {
+            requestError = error;
+          }
         }
 
         await clearSession();
+
+        if (requestError && !isSessionInvalidationError(requestError)) {
+          throw requestError;
+        }
       },
-      refreshCurrentSession
+      refreshCurrentSession,
+      invalidateSession: clearSession
     }),
     [
       applySession,

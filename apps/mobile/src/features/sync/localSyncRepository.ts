@@ -9,10 +9,13 @@ import {
 
 import type {
   LocalSyncOperation,
+  LocalSyncConflict,
   LocalSyncSummary,
   PulledWorker,
+  PulledWorkLogAuditEvent,
   PulledWorkLog,
   SyncOperationRow,
+  SyncConflictResolution,
   SyncPullResponse
 } from "./types";
 
@@ -53,6 +56,19 @@ type WorkLogRow = {
   deleted_at: string | null;
   server_version: number;
   sync_status: SyncStatus;
+};
+
+type SyncConflictRow = {
+  id: string;
+  company_id: string | null;
+  entity_type: SyncEntityTypeInput;
+  entity_id: string;
+  local_payload: string;
+  server_payload: string;
+  base_server_version: number | null;
+  server_version: number | null;
+  reason: string;
+  created_at: string;
 };
 
 type SyncableEntityType = "workers" | "work_logs";
@@ -141,6 +157,21 @@ function mapSyncOperation(row: SyncOperationRow): LocalSyncOperation {
     attemptCount: row.attempt_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at
+  };
+}
+
+function mapSyncConflict(row: SyncConflictRow): LocalSyncConflict {
+  return {
+    id: row.id,
+    companyId: row.company_id ?? "",
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    localPayload: parseJsonRecord(row.local_payload, `sync_conflicts.${row.id}.local_payload`),
+    serverPayload: parseJsonRecord(row.server_payload, `sync_conflicts.${row.id}.server_payload`),
+    baseServerVersion: row.base_server_version,
+    serverVersion: row.server_version,
+    reason: row.reason,
+    createdAt: row.created_at
   };
 }
 
@@ -266,6 +297,27 @@ async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           ON work_logs(company_id, work_date);
         CREATE INDEX IF NOT EXISTS work_logs_worker_date_idx
           ON work_logs(worker_id, work_date);
+        CREATE UNIQUE INDEX IF NOT EXISTS work_logs_worker_date_active_idx
+          ON work_logs(worker_id, work_date)
+          WHERE deleted_at IS NULL;
+        CREATE TABLE IF NOT EXISTS work_log_audit_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          company_id TEXT NOT NULL,
+          work_log_id TEXT NOT NULL,
+          batch_id TEXT,
+          operator_id TEXT NOT NULL,
+          target_worker_id TEXT NOT NULL,
+          work_date TEXT NOT NULL,
+          operation_type TEXT NOT NULL,
+          before_value TEXT,
+          after_value TEXT,
+          reason TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS work_log_audit_company_date_idx
+          ON work_log_audit_events(company_id, work_date);
+        CREATE INDEX IF NOT EXISTS work_log_audit_worker_date_idx
+          ON work_log_audit_events(target_worker_id, work_date);
         CREATE INDEX IF NOT EXISTS work_logs_sync_status_idx
           ON work_logs(sync_status);
         CREATE TABLE IF NOT EXISTS sync_operations (
@@ -523,6 +575,42 @@ async function upsertPulledWorkLog(
   );
 }
 
+async function insertPulledAuditEvent(
+  db: SQLite.SQLiteDatabase,
+  event: PulledWorkLogAuditEvent
+): Promise<void> {
+  await db.runAsync(
+    `INSERT OR IGNORE INTO work_log_audit_events (
+      id,
+      company_id,
+      work_log_id,
+      batch_id,
+      operator_id,
+      target_worker_id,
+      work_date,
+      operation_type,
+      before_value,
+      after_value,
+      reason,
+      created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      event.id,
+      event.companyId,
+      event.workLogId,
+      event.batchId,
+      event.operatorId,
+      event.targetWorkerId,
+      event.workDate,
+      event.operationType,
+      event.beforeValue ? JSON.stringify(event.beforeValue) : null,
+      event.afterValue ? JSON.stringify(event.afterValue) : null,
+      event.reason,
+      event.createdAt
+    ]
+  );
+}
+
 async function applyServerRecord(
   db: SQLite.SQLiteDatabase,
   entityType: SyncEntityTypeInput,
@@ -680,6 +768,120 @@ export const localSyncRepository = {
       failedCount: failed?.count ?? 0,
       conflictCount: conflicts?.count ?? 0
     };
+  },
+
+  async listUnresolvedConflicts(companyId: string): Promise<LocalSyncConflict[]> {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<SyncConflictRow>(
+      `SELECT * FROM sync_conflicts
+       WHERE company_id = ? AND resolved_at IS NULL
+       ORDER BY created_at DESC`,
+      [companyId]
+    );
+    return rows.map(mapSyncConflict);
+  },
+
+  async resolveConflict(
+    companyId: string,
+    conflictId: string,
+    resolution: SyncConflictResolution
+  ): Promise<void> {
+    const db = await getDatabase();
+    const conflictRow = await db.getFirstAsync<SyncConflictRow>(
+      `SELECT * FROM sync_conflicts
+       WHERE id = ? AND company_id = ? AND resolved_at IS NULL
+       LIMIT 1`,
+      [conflictId, companyId]
+    );
+    if (!conflictRow) {
+      throw new Error("同步冲突不存在或已经处理");
+    }
+    const conflict = mapSyncConflict(conflictRow);
+    const now = new Date().toISOString();
+    const activeStatuses = [
+      SyncStatus.PENDING,
+      SyncStatus.FAILED,
+      SyncStatus.CONFLICT
+    ];
+
+    if (
+      resolution === "USE_SERVER" &&
+      Object.keys(conflict.serverPayload).length === 0
+    ) {
+      throw new Error("服务端没有可用记录，不能选择使用云端数据");
+    }
+
+    await db.execAsync("BEGIN TRANSACTION");
+    try {
+      if (resolution === "KEEP_LOCAL") {
+        const pending = await db.getFirstAsync<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM sync_operations
+           WHERE company_id = ? AND entity_type = ? AND entity_id = ?
+             AND status IN (?, ?, ?)`,
+          [
+            companyId,
+            conflict.entityType,
+            conflict.entityId,
+            ...activeStatuses
+          ]
+        );
+        if ((pending?.count ?? 0) === 0) {
+          throw new Error("本地待处理变更已不存在，无法保留本地版本");
+        }
+        await db.runAsync(
+          `UPDATE sync_operations
+           SET status = ?, error_message = NULL, base_server_version = ?,
+               updated_at = ?
+           WHERE company_id = ? AND entity_type = ? AND entity_id = ?
+             AND status IN (?, ?, ?)`,
+          [
+            SyncStatus.PENDING,
+            conflict.serverVersion ?? 0,
+            now,
+            companyId,
+            conflict.entityType,
+            conflict.entityId,
+            ...activeStatuses
+          ]
+        );
+        await updateEntitySyncStatus(
+          db,
+          conflict.entityType,
+          conflict.entityId,
+          SyncStatus.PENDING,
+          conflict.serverVersion
+        );
+      } else {
+        await applyServerRecord(
+          db,
+          conflict.entityType,
+          conflict.serverPayload
+        );
+        await db.runAsync(
+          `UPDATE sync_operations
+           SET status = ?, error_message = NULL, updated_at = ?
+           WHERE company_id = ? AND entity_type = ? AND entity_id = ?
+             AND status IN (?, ?, ?)`,
+          [
+            SyncStatus.SYNCED,
+            now,
+            companyId,
+            conflict.entityType,
+            conflict.entityId,
+            ...activeStatuses
+          ]
+        );
+      }
+
+      await db.runAsync(
+        `UPDATE sync_conflicts SET resolved_at = ?, updated_at = ? WHERE id = ?`,
+        [now, now, conflictId]
+      );
+      await db.execAsync("COMMIT");
+    } catch (error) {
+      await db.execAsync("ROLLBACK");
+      throw error;
+    }
   },
 
   async listPushableOperations(
@@ -890,6 +1092,10 @@ export const localSyncRepository = {
         } else {
           appliedWorkLogs += 1;
         }
+      }
+
+      for (const event of response.workLogAuditEvents ?? []) {
+        await insertPulledAuditEvent(db, event);
       }
 
       await db.runAsync(

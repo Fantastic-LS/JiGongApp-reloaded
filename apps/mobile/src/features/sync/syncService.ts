@@ -2,7 +2,11 @@ import type { SyncPushRequestInput } from "@worklog/shared";
 
 import { localSyncRepository } from "./localSyncRepository";
 import { syncApi } from "./syncApi";
-import type { SyncRunResult } from "./types";
+import type {
+  LocalSyncConflict,
+  SyncConflictResolution,
+  SyncRunResult
+} from "./types";
 
 type RunSyncInput = {
   token: string;
@@ -65,5 +69,17 @@ export const syncService = {
 
   getSummary(companyId: string) {
     return localSyncRepository.getSummary(companyId);
+  },
+
+  listConflicts(companyId: string): Promise<LocalSyncConflict[]> {
+    return localSyncRepository.listUnresolvedConflicts(companyId);
+  },
+
+  resolveConflict(
+    companyId: string,
+    conflictId: string,
+    resolution: SyncConflictResolution
+  ): Promise<void> {
+    return localSyncRepository.resolveConflict(companyId, conflictId, resolution);
   }
 };

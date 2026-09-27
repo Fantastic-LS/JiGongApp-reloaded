@@ -1,8 +1,14 @@
 node_modules/
+.p/
 dist/
 coverage/
 .expo/
 .turbo/
+artifacts/
+logs/
+.codegraph/
+.pg-sandbox/
+apps/mobile/dist/
 .DS_Store
 *.log
 *.tsbuildinfo

@@ -1,12 +1,14 @@
-export type ApiRepositoryMode = "memory" | "partial-postgres";
+export type ApiRepositoryMode = "memory" | "partial-postgres" | "postgres";
 export type AuthRepositoryMode = "memory" | "postgres";
 export type CompanyRepositoryMode = "memory" | "postgres";
+export type BusinessRepositoryMode = "memory" | "postgres";
 
 export type ApiRuntimeConfig = {
   nodeEnv: string;
   repositoryMode: ApiRepositoryMode;
   authRepositoryMode: AuthRepositoryMode;
   companyRepositoryMode: CompanyRepositoryMode;
+  businessRepositoryMode: BusinessRepositoryMode;
   allowDevVerificationCode: boolean;
   allowInMemoryRepositories: boolean;
   databaseUrlConfigured: boolean;
@@ -26,6 +28,8 @@ export function loadApiRuntimeConfig(
     env.AUTH_REPOSITORY_MODE === "postgres" ? "postgres" : "memory";
   const companyRepositoryMode: CompanyRepositoryMode =
     env.COMPANY_REPOSITORY_MODE === "postgres" ? "postgres" : "memory";
+  const businessRepositoryMode: BusinessRepositoryMode =
+    env.BUSINESS_REPOSITORY_MODE === "postgres" ? "postgres" : "memory";
   const allowDevVerificationCode = isEnabled(env.ALLOW_DEV_VERIFICATION_CODE);
   const allowInMemoryRepositories = isEnabled(env.ALLOW_IN_MEMORY_REPOSITORIES);
   const databaseUrlConfigured = Boolean(env.DATABASE_URL?.trim());
@@ -43,9 +47,9 @@ export function loadApiRuntimeConfig(
     blockers.push("Company repository is still using an in-memory implementation");
   }
 
-  blockers.push(
-    "Worker, work-log, sync, export, and backup API repositories are still using in-memory or placeholder implementations"
-  );
+  if (businessRepositoryMode === "memory") {
+    blockers.push("Worker, work-log, and sync API repositories are still using in-memory implementations");
+  }
 
   if (nodeEnv === "production" && allowDevVerificationCode) {
     blockers.push("ALLOW_DEV_VERIFICATION_CODE must be disabled in production");
@@ -64,11 +68,18 @@ export function loadApiRuntimeConfig(
   return {
     nodeEnv,
     repositoryMode:
-      authRepositoryMode === "postgres" || companyRepositoryMode === "postgres"
-        ? "partial-postgres"
-        : "memory",
+      authRepositoryMode === "postgres" &&
+      companyRepositoryMode === "postgres" &&
+      businessRepositoryMode === "postgres"
+        ? "postgres"
+        : authRepositoryMode === "postgres" ||
+            companyRepositoryMode === "postgres" ||
+            businessRepositoryMode === "postgres"
+          ? "partial-postgres"
+          : "memory",
     authRepositoryMode,
     companyRepositoryMode,
+    businessRepositoryMode,
     allowDevVerificationCode,
     allowInMemoryRepositories,
     databaseUrlConfigured,

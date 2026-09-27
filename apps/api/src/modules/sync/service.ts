@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   Role,
   WorkUnit,
@@ -9,12 +11,14 @@ import {
   canEditWorker,
   canEditWorkLog,
   canViewWorker,
+  isHistoricalBusinessDate,
   syncPushResponseSchema,
   type SyncMutationInput,
   type SyncMutationResultInput,
   type SyncPullQueryInput,
   type SyncPushRequestInput,
-  type SyncPushResponseInput
+  type SyncPushResponseInput,
+  type WorkLogAuditSyncMetaInput
 } from "@worklog/shared";
 
 import { ApiError } from "../_shared/apiErrors.js";
@@ -32,6 +36,7 @@ import {
 } from "../workers/repository.js";
 import {
   workLogsRepository,
+  type PublicWorkLogAuditEvent,
   type PublicWorkLog,
   type WorkLogsRepository
 } from "../work-logs/repository.js";
@@ -40,6 +45,7 @@ import { syncRepository, type SyncRepository } from "./repository.js";
 type SyncPullResponse = {
   workers: PublicWorker[];
   workLogs: PublicWorkLog[];
+  workLogAuditEvents: PublicWorkLogAuditEvent[];
   serverTime: string;
   nextCursor: string;
 };
@@ -150,6 +156,34 @@ function parseLocalWorkerPayload(
 function parseLocalWorkLogPayload(
   payload: Record<string, unknown>
 ): LocalWorkLogPayload {
+  const auditValue = payload.auditEvent;
+  let auditEvent: WorkLogAuditSyncMetaInput | undefined;
+  if (auditValue && typeof auditValue === "object" && !Array.isArray(auditValue)) {
+    const record = auditValue as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id.length === 0) {
+      throw new ApiError(400, "SYNC_PAYLOAD_INVALID", "auditEvent.id is required");
+    }
+    if (
+      record.batchId !== undefined &&
+      record.batchId !== null &&
+      typeof record.batchId !== "string"
+    ) {
+      throw new ApiError(400, "SYNC_PAYLOAD_INVALID", "auditEvent.batchId must be a string or null");
+    }
+    if (
+      record.reason !== undefined &&
+      record.reason !== null &&
+      typeof record.reason !== "string"
+    ) {
+      throw new ApiError(400, "SYNC_PAYLOAD_INVALID", "auditEvent.reason must be a string or null");
+    }
+    auditEvent = {
+      id: record.id,
+      batchId: (record.batchId as string | null | undefined) ?? null,
+      reason: (record.reason as string | null | undefined) ?? null
+    };
+  }
+
   return {
     id: readRequiredString(payload, "id"),
     companyId: readRequiredString(payload, "companyId"),
@@ -161,7 +195,8 @@ function parseLocalWorkLogPayload(
     updatedBy: readRequiredString(payload, "updatedBy"),
     createdAt: readRequiredString(payload, "createdAt"),
     updatedAt: readRequiredString(payload, "updatedAt"),
-    deletedAt: readNullableString(payload, "deletedAt")
+    deletedAt: readNullableString(payload, "deletedAt"),
+    auditEvent
   };
 }
 
@@ -177,6 +212,7 @@ type LocalWorkLogPayload = {
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
+  auditEvent?: WorkLogAuditSyncMetaInput | undefined;
 };
 
 function parseIsoDate(value: string, fieldName: string): Date {
@@ -287,7 +323,7 @@ export class SyncService {
     const results: SyncMutationResultInput[] = [];
 
     for (const mutation of input.mutations) {
-      const existing = this.repository.getProcessedResult(mutation.clientMutationId);
+      const existing = await this.repository.getProcessedResult(mutation.clientMutationId);
 
       if (existing) {
         const duplicateResult: SyncMutationResultInput = {
@@ -315,7 +351,12 @@ export class SyncService {
       }
 
       const result = await this.applyMutation(currentUser, mutation);
-      this.repository.rememberResult(result, serverTime);
+      await this.repository.rememberResult({
+        currentUserId: currentUser.id,
+        mutation,
+        result,
+        serverTime
+      });
       results.push(result);
     }
 
@@ -331,24 +372,40 @@ export class SyncService {
   ): Promise<SyncPullResponse> {
     const actor = await this.requireCompanyMember(query.companyId, currentUser.id);
     const since = parseOptionalSince(query.since);
-    const workers = this.workerRepository
-      .listCompanyWorkersForSync(query.companyId, since)
+    const allWorkers = await this.workerRepository.listCompanyWorkersForSync(query.companyId);
+    const visibleWorkers = (await this.workerRepository.listCompanyWorkersForSync(query.companyId, since))
       .filter((worker) => canViewWorker(actor.role, worker.ownerMemberId, actor.id))
       .map((worker) => this.workerRepository.toPublicWorker(worker));
-    const workLogs = this.workLogRepository
-      .listCompanyWorkLogsForSync(query.companyId, since)
-      .filter((workLog) => {
-        const worker = this.workerRepository.findWorkerById(workLog.workerId);
-        return Boolean(
-          worker && canViewWorker(actor.role, worker.ownerMemberId, actor.id)
-        );
-      })
-      .map((workLog) => this.workLogRepository.toPublicWorkLog(workLog));
+    const visibleWorkerIds = allWorkers
+      .filter((worker) => canViewWorker(actor.role, worker.ownerMemberId, actor.id))
+      .map((worker) => worker.id);
+    const workerById = new Map(allWorkers.map((worker) => [worker.id, worker]));
+    const workLogs: PublicWorkLog[] = [];
+
+    for (const workLog of await this.workLogRepository.listCompanyWorkLogsForSync(
+      query.companyId,
+      since
+    )) {
+      const worker = workerById.get(workLog.workerId);
+
+      if (worker && canViewWorker(actor.role, worker.ownerMemberId, actor.id)) {
+        workLogs.push(this.workLogRepository.toPublicWorkLog(workLog));
+      }
+    }
+    const workLogAuditEvents =
+      await this.workLogRepository.listCompanyWorkLogAuditEvents(
+        query.companyId,
+        since,
+        visibleWorkerIds
+      );
     const serverTime = new Date().toISOString();
 
     return {
-      workers,
+      workers: visibleWorkers,
       workLogs,
+      workLogAuditEvents: workLogAuditEvents.map((event) =>
+        this.workLogRepository.toPublicWorkLogAuditEvent(event)
+      ),
       serverTime,
       nextCursor: serverTime
     };
@@ -388,7 +445,7 @@ export class SyncService {
     }
 
     const actor = await this.requireCompanyMember(mutation.companyId, currentUser.id);
-    const existing = this.workerRepository.findWorkerById(mutation.entityId);
+    const existing = await this.workerRepository.findWorkerById(mutation.entityId);
 
     if (mutation.operation === "CREATE") {
       if (existing) {
@@ -402,7 +459,7 @@ export class SyncService {
       this.assertCanCreateSyncedWorker(actor, payload.ownerMemberId);
       await this.assertValidOwner(mutation.companyId, payload.ownerMemberId);
 
-      const worker = this.workerRepository.createWorkerFromSync({
+      const worker = await this.workerRepository.createWorkerFromSync({
         id: mutation.entityId,
         companyId: mutation.companyId,
         name: payload.name,
@@ -442,7 +499,7 @@ export class SyncService {
         throw new ApiError(403, "PERMISSION_DENIED", "Cannot delete workers");
       }
 
-      const worker = this.workerRepository.updateWorkerFromSync(existing, {
+      const worker = await this.workerRepository.updateWorkerFromSync(existing, {
         deletedAt: new Date(),
         updatedBy: currentUser.id
       });
@@ -466,7 +523,7 @@ export class SyncService {
       await this.assertValidOwner(mutation.companyId, payload.ownerMemberId);
     }
 
-    const worker = this.workerRepository.updateWorkerFromSync(existing, {
+    const worker = await this.workerRepository.updateWorkerFromSync(existing, {
       name: payload.name,
       phone: payload.phone,
       ownerMemberId: payload.ownerMemberId,
@@ -492,8 +549,8 @@ export class SyncService {
     }
 
     const actor = await this.requireCompanyMember(mutation.companyId, currentUser.id);
-    const existing = this.workLogRepository.findWorkLogById(mutation.entityId);
-    const worker = this.requireWorker(payload.workerId);
+    const existing = await this.workLogRepository.findWorkLogById(mutation.entityId);
+    const worker = await this.requireWorker(payload.workerId);
 
     if (worker.companyId !== mutation.companyId) {
       throw new ApiError(400, "WORKER_COMPANY_MISMATCH", "Worker is not in this company");
@@ -511,8 +568,16 @@ export class SyncService {
       if (!canCreateWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
         throw new ApiError(403, "PERMISSION_DENIED", "Cannot create work log for this worker");
       }
+      const reason = payload.auditEvent?.reason?.trim() ?? "";
+      if (isHistoricalBusinessDate(payload.workDate) && reason.length < 5) {
+        throw new ApiError(
+          400,
+          "CORRECTION_REASON_REQUIRED",
+          "Historical work logs require a correction reason of at least 5 characters"
+        );
+      }
 
-      const duplicate = this.workLogRepository.findActiveByWorkerDate(
+      const duplicate = await this.workLogRepository.findActiveByWorkerDate(
         worker.id,
         payload.workDate
       );
@@ -525,7 +590,7 @@ export class SyncService {
         );
       }
 
-      const workLog = this.workLogRepository.createWorkLogFromSync({
+      const workLog = await this.workLogRepository.createWorkLogFromSync({
         id: mutation.entityId,
         companyId: mutation.companyId,
         workerId: worker.id,
@@ -538,7 +603,12 @@ export class SyncService {
         updatedAt: parseIsoDate(payload.updatedAt, "updatedAt"),
         deletedAt: payload.deletedAt
           ? parseIsoDate(payload.deletedAt, "deletedAt")
-          : null
+          : null,
+        auditEvent: payload.auditEvent ?? {
+          id: randomUUID(),
+          batchId: null,
+          reason: null
+        }
       });
 
       return appliedResult(
@@ -564,10 +634,18 @@ export class SyncService {
       if (!canDeleteWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
         throw new ApiError(403, "PERMISSION_DENIED", "Cannot delete this work log");
       }
+      if ((payload.auditEvent?.reason?.trim().length ?? 0) < 5) {
+        throw new ApiError(
+          400,
+          "CORRECTION_REASON_REQUIRED",
+          "Deleting a work log requires a correction reason of at least 5 characters"
+        );
+      }
 
-      const workLog = this.workLogRepository.updateWorkLogFromSync(existing, {
+      const workLog = await this.workLogRepository.updateWorkLogFromSync(existing, {
         deletedAt: new Date(),
-        updatedBy: currentUser.id
+        updatedBy: currentUser.id,
+        auditEvent: payload.auditEvent ?? { id: randomUUID(), reason: null, batchId: null }
       });
 
       return appliedResult(
@@ -580,8 +658,15 @@ export class SyncService {
     if (!canEditWorkLog(actor.role, worker.ownerMemberId, actor.id)) {
       throw new ApiError(403, "PERMISSION_DENIED", "Cannot edit this work log");
     }
+    if ((payload.auditEvent?.reason?.trim().length ?? 0) < 5) {
+      throw new ApiError(
+        400,
+        "CORRECTION_REASON_REQUIRED",
+        "Editing a work log requires a correction reason of at least 5 characters"
+      );
+    }
 
-    const duplicate = this.workLogRepository.findActiveByWorkerDate(
+    const duplicate = await this.workLogRepository.findActiveByWorkerDate(
       worker.id,
       payload.workDate,
       existing.id
@@ -595,11 +680,12 @@ export class SyncService {
       );
     }
 
-    const workLog = this.workLogRepository.updateWorkLogFromSync(existing, {
+    const workLog = await this.workLogRepository.updateWorkLogFromSync(existing, {
       workDate: payload.workDate,
       workUnit: payload.workUnit,
       remark: payload.remark,
-      updatedBy: currentUser.id
+      updatedBy: currentUser.id,
+      auditEvent: payload.auditEvent ?? { id: randomUUID(), reason: null, batchId: null }
     });
 
     return appliedResult(
@@ -681,8 +767,8 @@ export class SyncService {
     return member;
   }
 
-  private requireWorker(workerId: string): WorkerRecord {
-    const worker = this.workerRepository.findWorkerById(workerId);
+  private async requireWorker(workerId: string): Promise<WorkerRecord> {
+    const worker = await this.workerRepository.findWorkerById(workerId);
 
     if (!worker || worker.deletedAt) {
       throw new ApiError(404, "WORKER_NOT_FOUND", "Worker does not exist or has been deleted");

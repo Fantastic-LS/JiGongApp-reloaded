@@ -7,6 +7,7 @@ import { colors, radii, spacing } from "@/shared/constants/theme";
 import { EmptyState, ErrorState, LoadingState, PageContainer } from "@/shared/ui";
 
 import { useSyncStatus } from "../SyncContext";
+import type { LocalSyncConflict, SyncConflictResolution } from "../types";
 
 function formatDateTime(value: string | null): string {
   if (!value) {
@@ -20,6 +21,10 @@ function formatDateTime(value: string | null): string {
   }
 
   return date.toLocaleString();
+}
+
+function formatConflictPayload(value: Record<string, unknown>): string {
+  return JSON.stringify(value, null, 2).slice(0, 700);
 }
 
 function StatCard({
@@ -52,6 +57,8 @@ export function SyncStatusScreen() {
   const companyAccess = useCompanyAccess();
   const sync = useSyncStatus();
   const [manualMessage, setManualMessage] = useState<string | null>(null);
+  const [resolutionError, setResolutionError] = useState<string | null>(null);
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
 
   const runManualSync = useCallback(async () => {
     setManualMessage(null);
@@ -63,6 +70,27 @@ export function SyncStatusScreen() {
       );
     }
   }, [sync]);
+
+  const resolveConflict = async (
+    conflict: LocalSyncConflict,
+    resolution: SyncConflictResolution
+  ) => {
+    setResolutionError(null);
+    setResolvingConflictId(conflict.id);
+    try {
+      await sync.resolveConflict(conflict.id, resolution);
+      if (resolution === "KEEP_LOCAL") {
+        const result = await sync.syncNow("manual");
+        if (result) {
+          setManualMessage("已保留本地版本并重试同步。");
+        }
+      }
+    } catch (error) {
+      setResolutionError(error instanceof Error ? error.message : "冲突处理失败");
+    } finally {
+      setResolvingConflictId(null);
+    }
+  };
 
   if (auth.status === "checking" || companyAccess.status === "loading") {
     return (
@@ -192,12 +220,62 @@ export function SyncStatusScreen() {
         </View>
       ) : null}
 
+      {resolutionError ? (
+        <ErrorState title="冲突处理未完成" message={resolutionError} />
+      ) : null}
+
       {conflictCount > 0 ? (
         <View style={styles.warningPanel}>
           <Text style={styles.warningTitle}>存在同步冲突</Text>
           <Text style={styles.warningText}>
-            冲突记录已写入本地 sync_conflicts，并把对应业务记录标记为 CONFLICT。本阶段只暴露状态，不做自动合并或覆盖。
+            选择保留本地并重试，或明确采用云端版本。系统不会自动覆盖任何一侧。
           </Text>
+          {sync.conflicts.map((conflict) => {
+            const canUseServer = Object.keys(conflict.serverPayload).length > 0;
+            const isResolving = resolvingConflictId === conflict.id;
+            return (
+              <View key={conflict.id} style={styles.conflictCard}>
+                <Text style={styles.conflictTitle}>
+                  {conflict.entityType} · {conflict.entityId}
+                </Text>
+                <Text style={styles.warningText}>原因：{conflict.reason}</Text>
+                <Text style={styles.metaText}>
+                  本地版本：{conflict.baseServerVersion ?? "未知"} · 云端版本：
+                  {conflict.serverVersion ?? "未知"}
+                </Text>
+                <Text style={styles.payloadLabel}>本地内容</Text>
+                <Text selectable style={styles.payloadText}>
+                  {formatConflictPayload(conflict.localPayload)}
+                </Text>
+                <Text style={styles.payloadLabel}>云端内容</Text>
+                <Text selectable style={styles.payloadText}>
+                  {formatConflictPayload(conflict.serverPayload) || "无可用云端记录"}
+                </Text>
+                <View style={styles.conflictActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isResolving || isSyncing}
+                    onPress={() => void resolveConflict(conflict, "KEEP_LOCAL")}
+                    style={[styles.secondaryButton, isResolving ? styles.disabledButton : null]}
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      保留本地并重试
+                    </Text>
+                  </Pressable>
+                  {canUseServer ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={isResolving || isSyncing}
+                      onPress={() => void resolveConflict(conflict, "USE_SERVER")}
+                      style={[styles.dangerButton, isResolving ? styles.disabledButton : null]}
+                    >
+                      <Text style={styles.primaryButtonText}>使用云端版本</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
         </View>
       ) : null}
 
@@ -218,6 +296,31 @@ const styles = StyleSheet.create({
   disabledButton: {
     opacity: 0.55
   },
+  conflictActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.sm
+  },
+  conflictCard: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    gap: spacing.sm,
+    padding: spacing.md
+  },
+  conflictTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: "900"
+  },
+  dangerButton: {
+    alignItems: "center",
+    backgroundColor: colors.danger,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md
+  },
   metaText: {
     color: colors.muted,
     fontSize: 14,
@@ -230,6 +333,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: spacing.sm,
     padding: spacing.lg
+  },
+  payloadLabel: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: "900"
+  },
+  payloadText: {
+    backgroundColor: colors.card,
+    borderRadius: radii.sm,
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 16,
+    padding: spacing.sm
   },
   primaryButton: {
     alignItems: "center",

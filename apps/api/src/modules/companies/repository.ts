@@ -23,6 +23,7 @@ import {
   syncOperations,
   users as usersTable,
   workers,
+  workLogAuditEvents,
   workLogs
 } from "../../db/schema.js";
 import type { AuthenticatedUser } from "../auth/service.js";
@@ -878,9 +879,10 @@ export function createPostgresCompanyRepository(
 
     async resetForTests(): Promise<void> {
       await db.delete(backupMetadata);
-      await db.delete(syncConflicts);
-      await db.delete(syncOperations);
-      await db.delete(workLogs);
+        await db.delete(syncConflicts);
+        await db.delete(syncOperations);
+        await db.delete(workLogAuditEvents);
+        await db.delete(workLogs);
       await db.delete(workers);
       await db.delete(invitationsTable);
       await db.delete(companyMembersTable);

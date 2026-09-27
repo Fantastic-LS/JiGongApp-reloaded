@@ -7,6 +7,7 @@ import {
 } from "@worklog/shared";
 
 import { notifyLocalMutation } from "@/features/sync/syncEvents";
+import { withTransaction } from "@/db/transaction";
 
 import type {
   LocalWorker,
@@ -300,44 +301,46 @@ export const localWorkerRepository = {
       syncStatus: SyncStatus.PENDING
     };
 
-    await db.runAsync(
-      `INSERT INTO workers (
-        id,
-        company_id,
-        name,
-        phone,
-        owner_member_id,
-        remark,
-        created_by,
-        updated_by,
-        created_at,
-        updated_at,
-        deleted_at,
-        server_version,
-        sync_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-      [
-        worker.id,
-        worker.companyId,
-        worker.name,
-        worker.phone,
-        worker.ownerMemberId,
-        worker.remark,
-        worker.createdBy,
-        worker.updatedBy,
-        worker.createdAt,
-        worker.updatedAt,
-        worker.serverVersion,
-        worker.syncStatus
-      ]
-    );
-    await enqueueWorkerSyncOperation(db, {
-      companyId: worker.companyId,
-      entityId: worker.id,
-      operation: "CREATE",
-      payload: worker,
-      baseServerVersion: 0,
-      now
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `INSERT INTO workers (
+          id,
+          company_id,
+          name,
+          phone,
+          owner_member_id,
+          remark,
+          created_by,
+          updated_by,
+          created_at,
+          updated_at,
+          deleted_at,
+          server_version,
+          sync_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        [
+          worker.id,
+          worker.companyId,
+          worker.name,
+          worker.phone,
+          worker.ownerMemberId,
+          worker.remark,
+          worker.createdBy,
+          worker.updatedBy,
+          worker.createdAt,
+          worker.updatedAt,
+          worker.serverVersion,
+          worker.syncStatus
+        ]
+      );
+      await enqueueWorkerSyncOperation(db, {
+        companyId: worker.companyId,
+        entityId: worker.id,
+        operation: "CREATE",
+        payload: worker,
+        baseServerVersion: 0,
+        now
+      });
     });
     notifyLocalMutation();
 
@@ -365,34 +368,36 @@ export const localWorkerRepository = {
       syncStatus: SyncStatus.PENDING
     };
 
-    await db.runAsync(
-      `UPDATE workers
-       SET name = ?,
-           phone = ?,
-           owner_member_id = ?,
-           remark = ?,
-           updated_by = ?,
-           updated_at = ?,
-           sync_status = ?
-       WHERE id = ?`,
-      [
-        nextWorker.name,
-        nextWorker.phone,
-        nextWorker.ownerMemberId,
-        nextWorker.remark,
-        nextWorker.updatedBy,
-        nextWorker.updatedAt,
-        nextWorker.syncStatus,
-        nextWorker.id
-      ]
-    );
-    await enqueueWorkerSyncOperation(db, {
-      companyId: nextWorker.companyId,
-      entityId: nextWorker.id,
-      operation: "UPDATE",
-      payload: nextWorker,
-      baseServerVersion: input.worker.serverVersion,
-      now
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `UPDATE workers
+         SET name = ?,
+             phone = ?,
+             owner_member_id = ?,
+             remark = ?,
+             updated_by = ?,
+             updated_at = ?,
+             sync_status = ?
+         WHERE id = ?`,
+        [
+          nextWorker.name,
+          nextWorker.phone,
+          nextWorker.ownerMemberId,
+          nextWorker.remark,
+          nextWorker.updatedBy,
+          nextWorker.updatedAt,
+          nextWorker.syncStatus,
+          nextWorker.id
+        ]
+      );
+      await enqueueWorkerSyncOperation(db, {
+        companyId: nextWorker.companyId,
+        entityId: nextWorker.id,
+        operation: "UPDATE",
+        payload: nextWorker,
+        baseServerVersion: input.worker.serverVersion,
+        now
+      });
     });
     notifyLocalMutation();
 
@@ -413,28 +418,30 @@ export const localWorkerRepository = {
       syncStatus: SyncStatus.PENDING
     };
 
-    await db.runAsync(
-      `UPDATE workers
-       SET deleted_at = ?,
-           updated_by = ?,
-           updated_at = ?,
-           sync_status = ?
-       WHERE id = ?`,
-      [
-        nextWorker.deletedAt,
-        nextWorker.updatedBy,
-        nextWorker.updatedAt,
-        nextWorker.syncStatus,
-        nextWorker.id
-      ]
-    );
-    await enqueueWorkerSyncOperation(db, {
-      companyId: worker.companyId,
-      entityId: worker.id,
-      operation: "DELETE",
-      payload: nextWorker,
-      baseServerVersion: worker.serverVersion,
-      now
+    await withTransaction(db, async () => {
+      await db.runAsync(
+        `UPDATE workers
+         SET deleted_at = ?,
+             updated_by = ?,
+             updated_at = ?,
+             sync_status = ?
+         WHERE id = ?`,
+        [
+          nextWorker.deletedAt,
+          nextWorker.updatedBy,
+          nextWorker.updatedAt,
+          nextWorker.syncStatus,
+          nextWorker.id
+        ]
+      );
+      await enqueueWorkerSyncOperation(db, {
+        companyId: worker.companyId,
+        entityId: worker.id,
+        operation: "DELETE",
+        payload: nextWorker,
+        baseServerVersion: worker.serverVersion,
+        now
+      });
     });
     notifyLocalMutation();
 

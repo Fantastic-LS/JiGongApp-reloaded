@@ -1,10 +1,18 @@
 import { randomUUID } from "node:crypto";
 
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+
 import {
   WorkUnit,
   summarizeWorkUnits,
   type WorkUnit as WorkUnitValue
 } from "@worklog/shared";
+
+import {
+  createApiDatabaseClientFromEnv,
+  type ApiDatabaseClient
+} from "../../db/client.js";
+import { workLogs as workLogsTable, workers as workersTable } from "../../db/schema.js";
 
 export type WorkerRecord = {
   id: string;
@@ -85,6 +93,58 @@ export type PublicWorkerDetail = {
   }>;
 };
 
+export type WorkersRepository = {
+  createWorker(
+    input: {
+      companyId: string;
+      name: string;
+      phone: string | null;
+      ownerMemberId: string | null;
+      remark: string | null;
+      currentUserId: string;
+    },
+    now?: Date
+  ): Promise<WorkerRecord>;
+  updateWorker(
+    worker: WorkerRecord,
+    input: {
+      name?: string;
+      phone?: string | null;
+      ownerMemberId?: string | null;
+      remark?: string | null;
+      currentUserId: string;
+    },
+    now?: Date
+  ): Promise<WorkerRecord>;
+  softDeleteWorker(
+    worker: WorkerRecord,
+    currentUserId: string,
+    now?: Date
+  ): Promise<WorkerRecord>;
+  findWorkerById(workerId: string): Promise<WorkerRecord | null>;
+  createWorkerFromSync(input: SyncedWorkerInput, now?: Date): Promise<WorkerRecord>;
+  updateWorkerFromSync(
+    worker: WorkerRecord,
+    input: Partial<SyncedWorkerInput>,
+    now?: Date
+  ): Promise<WorkerRecord>;
+  listCompanyWorkers(companyId: string): Promise<WorkerRecord[]>;
+  listCompanyWorkersForSync(companyId: string, since?: Date): Promise<WorkerRecord[]>;
+  addWorkLogForTests(input: {
+    companyId: string;
+    workerId: string;
+    workDate: string;
+    workUnit?: WorkUnitValue;
+    remark?: string | null;
+  }): Promise<WorkerWorkLogRecord>;
+  getWorkerDetail(
+    worker: WorkerRecord,
+    range?: { startDate?: string; endDate?: string }
+  ): Promise<PublicWorkerDetail>;
+  toPublicWorker(worker: WorkerRecord): PublicWorker;
+  resetForTests(): Promise<void>;
+};
+
 function toPublicWorker(worker: WorkerRecord): PublicWorker {
   return {
     id: worker.id,
@@ -129,14 +189,49 @@ function createWorkStats(workLogs: readonly WorkerWorkLogRecord[]): WorkerWorkSt
   };
 }
 
-export type WorkersRepository = ReturnType<typeof createWorkersRepository>;
+function mapWorker(row: typeof workersTable.$inferSelect): WorkerRecord {
+  return {
+    id: row.id,
+    companyId: row.companyId,
+    name: row.name,
+    phone: row.phone,
+    ownerMemberId: row.ownerMemberId,
+    remark: row.remark,
+    createdBy: row.createdBy,
+    updatedBy: row.updatedBy,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    deletedAt: row.deletedAt,
+    serverVersion: row.serverVersion
+  };
+}
 
-export function createWorkersRepository() {
+function mapWorkerWorkLog(row: typeof workLogsTable.$inferSelect): WorkerWorkLogRecord {
+  return {
+    id: row.id,
+    companyId: row.companyId,
+    workerId: row.workerId,
+    workDate: row.workDate,
+    workUnit: row.workUnit,
+    remark: row.remark,
+    deletedAt: row.deletedAt
+  };
+}
+
+function requireReturnedRow<T>(row: T | undefined, operation: string): T {
+  if (!row) {
+    throw new Error(`${operation} did not return a row`);
+  }
+
+  return row;
+}
+
+export function createWorkersRepository(): WorkersRepository {
   const workersById = new Map<string, WorkerRecord>();
   const workLogsById = new Map<string, WorkerWorkLogRecord>();
 
   return {
-    createWorker(
+    async createWorker(
       input: {
         companyId: string;
         name: string;
@@ -146,7 +241,7 @@ export function createWorkersRepository() {
         currentUserId: string;
       },
       now = new Date()
-    ): WorkerRecord {
+    ): Promise<WorkerRecord> {
       const worker: WorkerRecord = {
         id: randomUUID(),
         companyId: input.companyId,
@@ -166,7 +261,7 @@ export function createWorkersRepository() {
       return worker;
     },
 
-    updateWorker(
+    async updateWorker(
       worker: WorkerRecord,
       input: {
         name?: string;
@@ -176,7 +271,7 @@ export function createWorkersRepository() {
         currentUserId: string;
       },
       now = new Date()
-    ): WorkerRecord {
+    ): Promise<WorkerRecord> {
       if (input.name !== undefined) {
         worker.name = input.name;
       }
@@ -199,11 +294,11 @@ export function createWorkersRepository() {
       return worker;
     },
 
-    softDeleteWorker(
+    async softDeleteWorker(
       worker: WorkerRecord,
       currentUserId: string,
       now = new Date()
-    ): WorkerRecord {
+    ): Promise<WorkerRecord> {
       worker.deletedAt = now;
       worker.updatedAt = now;
       worker.updatedBy = currentUserId;
@@ -211,11 +306,14 @@ export function createWorkersRepository() {
       return worker;
     },
 
-    findWorkerById(workerId: string): WorkerRecord | null {
+    async findWorkerById(workerId: string): Promise<WorkerRecord | null> {
       return workersById.get(workerId) ?? null;
     },
 
-    createWorkerFromSync(input: SyncedWorkerInput, now = new Date()): WorkerRecord {
+    async createWorkerFromSync(
+      input: SyncedWorkerInput,
+      now = new Date()
+    ): Promise<WorkerRecord> {
       const worker: WorkerRecord = {
         id: input.id,
         companyId: input.companyId,
@@ -235,11 +333,11 @@ export function createWorkersRepository() {
       return worker;
     },
 
-    updateWorkerFromSync(
+    async updateWorkerFromSync(
       worker: WorkerRecord,
       input: Partial<SyncedWorkerInput>,
       now = new Date()
-    ): WorkerRecord {
+    ): Promise<WorkerRecord> {
       if (input.name !== undefined) {
         worker.name = input.name;
       }
@@ -266,26 +364,29 @@ export function createWorkersRepository() {
       return worker;
     },
 
-    listCompanyWorkers(companyId: string): WorkerRecord[] {
+    async listCompanyWorkers(companyId: string): Promise<WorkerRecord[]> {
       return [...workersById.values()].filter(
         (worker) => worker.companyId === companyId && !worker.deletedAt
       );
     },
 
-    listCompanyWorkersForSync(companyId: string, since?: Date): WorkerRecord[] {
+    async listCompanyWorkersForSync(
+      companyId: string,
+      since?: Date
+    ): Promise<WorkerRecord[]> {
       return [...workersById.values()]
         .filter((worker) => worker.companyId === companyId)
         .filter((worker) => !since || worker.updatedAt > since)
         .sort((left, right) => left.updatedAt.getTime() - right.updatedAt.getTime());
     },
 
-    addWorkLogForTests(input: {
+    async addWorkLogForTests(input: {
       companyId: string;
       workerId: string;
       workDate: string;
       workUnit?: WorkUnitValue;
       remark?: string | null;
-    }): WorkerWorkLogRecord {
+    }): Promise<WorkerWorkLogRecord> {
       const workLog: WorkerWorkLogRecord = {
         id: randomUUID(),
         companyId: input.companyId,
@@ -300,10 +401,10 @@ export function createWorkersRepository() {
       return workLog;
     },
 
-    getWorkerDetail(
+    async getWorkerDetail(
       worker: WorkerRecord,
       range?: { startDate?: string; endDate?: string }
-    ): PublicWorkerDetail {
+    ): Promise<PublicWorkerDetail> {
       const allLogs = [...workLogsById.values()]
         .filter((workLog) => workLog.workerId === worker.id && !workLog.deletedAt)
         .sort((left, right) => right.workDate.localeCompare(left.workDate));
@@ -348,11 +449,285 @@ export function createWorkersRepository() {
 
     toPublicWorker,
 
-    resetForTests(): void {
+    async resetForTests(): Promise<void> {
       workersById.clear();
       workLogsById.clear();
     }
   };
 }
 
-export const workersRepository = createWorkersRepository();
+export function createPostgresWorkersRepository(
+  client: ApiDatabaseClient = createApiDatabaseClientFromEnv()
+): WorkersRepository {
+  const db = client.db;
+
+  return {
+    async createWorker(
+      input: {
+        companyId: string;
+        name: string;
+        phone: string | null;
+        ownerMemberId: string | null;
+        remark: string | null;
+        currentUserId: string;
+      },
+      now = new Date()
+    ): Promise<WorkerRecord> {
+      const [row] = await db
+        .insert(workersTable)
+        .values({
+          id: randomUUID(),
+          companyId: input.companyId,
+          name: input.name,
+          phone: input.phone,
+          ownerMemberId: input.ownerMemberId,
+          remark: input.remark,
+          createdBy: input.currentUserId,
+          updatedBy: input.currentUserId,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          serverVersion: 1
+        })
+        .returning();
+
+      return mapWorker(requireReturnedRow(row, "createWorker"));
+    },
+
+    async updateWorker(
+      worker: WorkerRecord,
+      input: {
+        name?: string;
+        phone?: string | null;
+        ownerMemberId?: string | null;
+        remark?: string | null;
+        currentUserId: string;
+      },
+      now = new Date()
+    ): Promise<WorkerRecord> {
+      const [row] = await db
+        .update(workersTable)
+        .set({
+          name: input.name ?? worker.name,
+          phone: input.phone !== undefined ? input.phone : worker.phone,
+          ownerMemberId:
+            input.ownerMemberId !== undefined ? input.ownerMemberId : worker.ownerMemberId,
+          remark: input.remark !== undefined ? input.remark : worker.remark,
+          updatedBy: input.currentUserId,
+          updatedAt: now,
+          serverVersion: sql`${workersTable.serverVersion} + 1`
+        })
+        .where(eq(workersTable.id, worker.id))
+        .returning();
+
+      return mapWorker(requireReturnedRow(row, "updateWorker"));
+    },
+
+    async softDeleteWorker(
+      worker: WorkerRecord,
+      currentUserId: string,
+      now = new Date()
+    ): Promise<WorkerRecord> {
+      const [row] = await db
+        .update(workersTable)
+        .set({
+          deletedAt: now,
+          updatedBy: currentUserId,
+          updatedAt: now,
+          serverVersion: sql`${workersTable.serverVersion} + 1`
+        })
+        .where(eq(workersTable.id, worker.id))
+        .returning();
+
+      return mapWorker(requireReturnedRow(row, "softDeleteWorker"));
+    },
+
+    async findWorkerById(workerId: string): Promise<WorkerRecord | null> {
+      const [row] = await db
+        .select()
+        .from(workersTable)
+        .where(eq(workersTable.id, workerId))
+        .limit(1);
+
+      return row ? mapWorker(row) : null;
+    },
+
+    async createWorkerFromSync(
+      input: SyncedWorkerInput,
+      now = new Date()
+    ): Promise<WorkerRecord> {
+      const [row] = await db
+        .insert(workersTable)
+        .values({
+          id: input.id,
+          companyId: input.companyId,
+          name: input.name,
+          phone: input.phone,
+          ownerMemberId: input.ownerMemberId,
+          remark: input.remark,
+          createdBy: input.createdBy,
+          updatedBy: input.updatedBy,
+          createdAt: input.createdAt,
+          updatedAt: now,
+          deletedAt: input.deletedAt,
+          serverVersion: 1
+        })
+        .returning();
+
+      return mapWorker(requireReturnedRow(row, "createWorkerFromSync"));
+    },
+
+    async updateWorkerFromSync(
+      worker: WorkerRecord,
+      input: Partial<SyncedWorkerInput>,
+      now = new Date()
+    ): Promise<WorkerRecord> {
+      const [row] = await db
+        .update(workersTable)
+        .set({
+          name: input.name ?? worker.name,
+          phone: input.phone !== undefined ? input.phone : worker.phone,
+          ownerMemberId:
+            input.ownerMemberId !== undefined ? input.ownerMemberId : worker.ownerMemberId,
+          remark: input.remark !== undefined ? input.remark : worker.remark,
+          deletedAt: input.deletedAt !== undefined ? input.deletedAt : worker.deletedAt,
+          updatedBy: input.updatedBy ?? worker.updatedBy,
+          updatedAt: now,
+          serverVersion: sql`${workersTable.serverVersion} + 1`
+        })
+        .where(eq(workersTable.id, worker.id))
+        .returning();
+
+      return mapWorker(requireReturnedRow(row, "updateWorkerFromSync"));
+    },
+
+    async listCompanyWorkers(companyId: string): Promise<WorkerRecord[]> {
+      const rows = await db
+        .select()
+        .from(workersTable)
+        .where(and(eq(workersTable.companyId, companyId), isNull(workersTable.deletedAt)))
+        .orderBy(desc(workersTable.updatedAt));
+
+      return rows.map(mapWorker);
+    },
+
+    async listCompanyWorkersForSync(
+      companyId: string,
+      since?: Date
+    ): Promise<WorkerRecord[]> {
+      const clauses = [eq(workersTable.companyId, companyId)];
+
+      if (since) {
+        clauses.push(gt(workersTable.updatedAt, since));
+      }
+
+      const rows = await db
+        .select()
+        .from(workersTable)
+        .where(and(...clauses))
+        .orderBy(workersTable.updatedAt);
+
+      return rows.map(mapWorker);
+    },
+
+    async addWorkLogForTests(input: {
+      companyId: string;
+      workerId: string;
+      workDate: string;
+      workUnit?: WorkUnitValue;
+      remark?: string | null;
+    }): Promise<WorkerWorkLogRecord> {
+      const worker = await this.findWorkerById(input.workerId);
+
+      if (!worker) {
+        throw new Error("Worker must exist before adding a test work log");
+      }
+
+      const [row] = await db
+        .insert(workLogsTable)
+        .values({
+          id: randomUUID(),
+          companyId: input.companyId,
+          workerId: input.workerId,
+          workDate: input.workDate,
+          workUnit: input.workUnit ?? WorkUnit.FULL_DAY,
+          remark: input.remark ?? null,
+          createdBy: worker.createdBy,
+          updatedBy: worker.updatedBy,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          deletedAt: null,
+          serverVersion: 1
+        })
+        .returning();
+
+      return mapWorkerWorkLog(requireReturnedRow(row, "addWorkLogForTests"));
+    },
+
+    async getWorkerDetail(
+      worker: WorkerRecord,
+      range?: { startDate?: string; endDate?: string }
+    ): Promise<PublicWorkerDetail> {
+      const rows = await db
+        .select()
+        .from(workLogsTable)
+        .where(and(eq(workLogsTable.workerId, worker.id), isNull(workLogsTable.deletedAt)))
+        .orderBy(desc(workLogsTable.workDate), desc(workLogsTable.updatedAt));
+      const allLogs = rows.map(mapWorkerWorkLog);
+
+      if (allLogs.length === 0) {
+        return {
+          worker: toPublicWorker(worker),
+          stats: createEmptyStats(),
+          historicalWorkLogs: []
+        };
+      }
+
+      const selectedLogs = allLogs.filter((workLog) => {
+        if (range?.startDate && workLog.workDate < range.startDate) {
+          return false;
+        }
+
+        if (range?.endDate && workLog.workDate > range.endDate) {
+          return false;
+        }
+
+        return true;
+      });
+      const allStats = createWorkStats(allLogs);
+      const selectedRangeStats = createWorkStats(selectedLogs);
+
+      return {
+        worker: toPublicWorker(worker),
+        stats: {
+          ...allStats,
+          latestWorkDate: allLogs[0]?.workDate ?? null,
+          selectedRange: selectedRangeStats
+        },
+        historicalWorkLogs: allLogs.map((workLog) => ({
+          id: workLog.id,
+          workDate: workLog.workDate,
+          workUnit: workLog.workUnit,
+          remark: workLog.remark
+        }))
+      };
+    },
+
+    toPublicWorker,
+
+    async resetForTests(): Promise<void> {
+      await db.delete(workLogsTable);
+      await db.delete(workersTable);
+    }
+  };
+}
+
+export function createDefaultWorkersRepository(): WorkersRepository {
+  if (process.env.BUSINESS_REPOSITORY_MODE === "postgres") {
+    return createPostgresWorkersRepository();
+  }
+
+  return createWorkersRepository();
+}
+
+export const workersRepository = createDefaultWorkersRepository();

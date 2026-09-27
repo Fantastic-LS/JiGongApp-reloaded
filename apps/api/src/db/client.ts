@@ -5,6 +5,17 @@ import { loadApiRuntimeConfig } from "../config/runtime.js";
 import * as schema from "./schema.js";
 
 export type ApiDatabaseClient = ReturnType<typeof createApiDatabaseClient>;
+let environmentClient: ApiDatabaseClient | null = null;
+let environmentClientKey: string | null = null;
+
+function getConfiguredPoolSize(): number {
+  const configuredMaxConnections = Number(
+    process.env.API_DATABASE_MAX_CONNECTIONS ?? 10
+  );
+  return Number.isInteger(configuredMaxConnections) && configuredMaxConnections > 0
+    ? configuredMaxConnections
+    : 10;
+}
 
 export function createApiDatabaseClient(databaseUrl = process.env.DATABASE_URL) {
   if (!databaseUrl?.trim()) {
@@ -12,7 +23,7 @@ export function createApiDatabaseClient(databaseUrl = process.env.DATABASE_URL) 
   }
 
   const queryClient = postgres(databaseUrl, {
-    max: 10,
+    max: getConfiguredPoolSize(),
     idle_timeout: 20
   });
   const db = drizzle(queryClient, { schema });
@@ -33,5 +44,13 @@ export function createApiDatabaseClientFromEnv() {
     throw new Error("DATABASE_URL is required to create the PostgreSQL client");
   }
 
-  return createApiDatabaseClient(process.env.DATABASE_URL);
+  const databaseUrl = process.env.DATABASE_URL!;
+  const clientKey = databaseUrl + "|pool=" + getConfiguredPoolSize();
+  if (environmentClient && environmentClientKey === clientKey) {
+    return environmentClient;
+  }
+
+  environmentClient = createApiDatabaseClient(databaseUrl);
+  environmentClientKey = clientKey;
+  return environmentClient;
 }

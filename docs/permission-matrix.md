@@ -142,3 +142,10 @@
 - 工资结算权限。
 - 审批流权限。
 - 会员或付费等级权限。
+
+## 当前实现：批量记工与审计权限
+
+- 批量中的每个工人都在移动端业务 service 与 API service 单独执行 canCreateWorkLog 校验；TEAM_LEADER 不能通过手动构造 workerIds 越权。
+- MAIN_BOSS 与 DEPUTY_BOSS 可以为全公司可见工人批量记工；TEAM_LEADER 只能为自己归属的工人批量记工。
+- 记工审计列表复用工人可见范围。主老板和副老板看到全公司事件，组长只看到自己名下工人的事件；API GET /api/work-logs/audit 与移动端本地审计 service 都执行该过滤。
+- 审计查看不包含额外的公司成员管理能力；副老板仍不能邀请、改角色或移除成员。

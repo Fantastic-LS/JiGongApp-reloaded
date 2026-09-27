@@ -19,6 +19,7 @@
 - [ ] 退出登录后本设备 token 被撤销，再次请求当前会话被拒绝。
 - [ ] 移动端登录成功后将 token 写入安全存储，启动时可恢复当前会话。
 - [ ] 移动端退出登录、重置密码、修改密码或当前会话失效后清理安全存储中的 token。
+- [ ] 移动端在公司协作、同步等非 auth API 收到 `SESSION_INVALID` 或等效会话失效错误时，也会清理安全存储中的 token 并回到匿名态。
 - [ ] 密码输入框默认隐藏内容，并可通过显示/隐藏按钮切换。
 - [ ] 账号状态入口可查看当前手机号和会话状态，并可进入修改密码或退出登录。
 - [ ] 服务端日志不输出明文密码、验证码和 token。
@@ -42,6 +43,7 @@
 - [ ] 非 `MAIN_BOSS` 调用邀请接口被 API 拒绝。
 - [ ] 邀请过期、取消、已接受状态处理正确。
 - [ ] API 启用 `COMPANY_REPOSITORY_MODE=postgres` 后，创建公司、邀请、接受邀请、角色变更和成员移除在 API 重启后仍保留正确状态。
+- [ ] API 启用 `BUSINESS_REPOSITORY_MODE=postgres` 后，工人创建/编辑/软删除、记工创建/编辑/软删除和 sync 幂等结果在 API 重启后仍保留正确状态。
 
 ## 权限
 
@@ -248,8 +250,10 @@
 ## 当前实现补充验收：本地优先云同步
 
 - [ ] 离线新增工人时，移动端先写入 `workers`，再追加 `sync_operations/workers/CREATE`，列表立即显示待同步状态。
+- [ ] 工人新增、编辑、软删除时，`workers` 表写入和 `sync_operations` 入队在同一事务中提交；若入队失败，业务表不会留下半成功状态。
 - [ ] 离线编辑或软删除工人时，移动端追加 `UPDATE` 或 `DELETE` 同步操作，业务记录不被硬删除。
 - [ ] 离线新增、编辑或软删除记工时，移动端先写入 `work_logs`，再追加对应 `sync_operations/work_logs/*`。
+- [ ] 记工新增、编辑、软删除时，`work_logs` 表写入和 `sync_operations` 入队在同一事务中提交；若入队失败，业务表不会留下半成功状态。
 - [ ] 登录并加载到公司上下文后，`SyncProvider` 自动触发一次同步。
 - [ ] 本地 mutation 入队后，后台同步被触发；离线或 API 不可用时，本地保存不回滚。
 - [ ] App 从后台回到前台后，自动尝试同步。
@@ -262,3 +266,17 @@
 - [ ] `TEAM_LEADER` 通过同步推送越权工人或记工 mutation 时，API 返回 `FAILED/PERMISSION_DENIED`。
 - [ ] 云端软删除记录通过 pull 返回后，本地对应记录写入 `deleted_at` 并标记为 `SYNCED`。
 - [ ] 备份恢复后的 `LOCAL_ONLY` 记录不会被普通同步自动推送到云端。
+
+## 当前实现补充验收：多人多日批量记工与审计
+
+- [x] shared schema、API endpoint 和 API service 对历史补记、批量、修改和删除执行补记原因校验；缺少、空白及少于 5 字的原因失败。
+- [x] API 和移动端 service 覆盖单人历史补记、多人单日、多人多日；移动端服务测试覆盖单人多日。
+- [x] 批量的重复 worker/date 明确跳过，并保留已有记工值，不静默覆盖。
+- [x] API 批量成功、跳过、失败分项返回；失败项包含目标工人、日期和原因。
+- [x] API audit 查询和 sync pull 审计事件包含操作者、时间、目标工人、日期、原值、新值、操作类型和原因。
+- [x] API 测试覆盖 TEAM_LEADER 工人归属拒绝；同步审计原因缺失会返回 CORRECTION_REASON_REQUIRED。
+- [x] 隔离 PostgreSQL WASM 测试库完成两份 SQL migration；API PostgreSQL repository 测试通过。
+- [x] API 进程 1 写入后退出，API 进程 2 登录核对公司成员、工人、记工、幂等 mutation、审计事件和软删除状态。
+- [ ] Android/iOS 真机检查批量日期输入、结果预览、重复和失败明细。
+- [ ] SQLite 运行时验证业务表、审计表和 sync_operations 在注入写入失败时整体回滚。
+- [ ] Android preview/release 构建和 Expo 真机联调。

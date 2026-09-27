@@ -6,6 +6,7 @@
   "scripts": {
     "dev:mobile": "corepack pnpm --filter @worklog/mobile dev",
     "dev:api": "corepack pnpm --filter @worklog/api dev",
+    "db:migrate": "corepack pnpm --filter @worklog/api db:migrate",
     "typecheck": "corepack pnpm -r --if-present typecheck",
     "lint": "corepack pnpm -r --if-present lint",
     "test": "corepack pnpm -r --if-present test"

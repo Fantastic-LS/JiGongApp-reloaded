@@ -59,9 +59,9 @@ export class WorkersService {
   ): Promise<PublicWorker[]> {
     const actor = await this.requireCompanyMember(filter.companyId, currentUser.id);
     const search = filter.search?.toLowerCase();
+    const workers = await this.repository.listCompanyWorkers(filter.companyId);
 
-    return this.repository
-      .listCompanyWorkers(filter.companyId)
+    return workers
       .filter((worker) => canViewWorker(actor.role, worker.ownerMemberId, actor.id))
       .filter((worker) => {
         if (!search) {
@@ -105,7 +105,7 @@ export class WorkersService {
     await this.assertValidOwner(input.companyId, ownerMemberId);
 
     return this.repository.toPublicWorker(
-      this.repository.createWorker({
+      await this.repository.createWorker({
         companyId: input.companyId,
         name: input.name,
         phone: input.phone ?? null,
@@ -121,7 +121,7 @@ export class WorkersService {
     workerId: string,
     range?: WorkerDetailRange
   ): Promise<PublicWorkerDetail> {
-    const worker = this.requireWorker(workerId);
+    const worker = await this.requireWorker(workerId);
     const actor = await this.requireCompanyMember(worker.companyId, currentUser.id);
 
     if (!canViewWorker(actor.role, worker.ownerMemberId, actor.id)) {
@@ -136,7 +136,7 @@ export class WorkersService {
     workerId: string,
     input: UpdateWorkerInput
   ): Promise<PublicWorker> {
-    const worker = this.requireWorker(workerId);
+    const worker = await this.requireWorker(workerId);
     const actor = await this.requireCompanyMember(worker.companyId, currentUser.id);
 
     if (!canEditWorker(actor.role, worker.ownerMemberId, actor.id)) {
@@ -180,16 +180,14 @@ export class WorkersService {
       updateInput.remark = input.remark;
     }
 
-    return this.repository.toPublicWorker(
-      this.repository.updateWorker(worker, updateInput)
-    );
+    return this.repository.toPublicWorker(await this.repository.updateWorker(worker, updateInput));
   }
 
   async deleteWorker(
     currentUser: AuthenticatedUser,
     workerId: string
   ): Promise<PublicWorker> {
-    const worker = this.requireWorker(workerId);
+    const worker = await this.requireWorker(workerId);
     const actor = await this.requireCompanyMember(worker.companyId, currentUser.id);
 
     if (!canDeleteWorker(actor.role)) {
@@ -197,7 +195,7 @@ export class WorkersService {
     }
 
     return this.repository.toPublicWorker(
-      this.repository.softDeleteWorker(worker, currentUser.id)
+      await this.repository.softDeleteWorker(worker, currentUser.id)
     );
   }
 
@@ -264,8 +262,8 @@ export class WorkersService {
     return member;
   }
 
-  private requireWorker(workerId: string) {
-    const worker = this.repository.findWorkerById(workerId);
+  private async requireWorker(workerId: string) {
+    const worker = await this.repository.findWorkerById(workerId);
 
     if (!worker || worker.deletedAt) {
       throw new ApiError(

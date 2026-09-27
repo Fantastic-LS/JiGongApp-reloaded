@@ -5,6 +5,7 @@ import {
   type BackupSyncConflictRecordInput,
   type BackupSyncOperationRecordInput,
   type BackupWorkerRecordInput,
+  type BackupWorkLogAuditEventRecordInput,
   type BackupWorkLogRecordInput,
   type LocalBackupFileInput
 } from "@worklog/shared";
@@ -15,6 +16,7 @@ import type {
   BackupSyncConflictRow,
   BackupSyncOperationRow,
   BackupWorkerRow,
+  BackupWorkLogAuditEventRow,
   BackupWorkLogRow,
   RestoreResult
 } from "./types";
@@ -95,6 +97,27 @@ async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           ON work_logs(company_id, work_date);
         CREATE INDEX IF NOT EXISTS work_logs_worker_date_idx
           ON work_logs(worker_id, work_date);
+        CREATE UNIQUE INDEX IF NOT EXISTS work_logs_worker_date_active_idx
+          ON work_logs(worker_id, work_date)
+          WHERE deleted_at IS NULL;
+        CREATE TABLE IF NOT EXISTS work_log_audit_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          company_id TEXT NOT NULL,
+          work_log_id TEXT NOT NULL,
+          batch_id TEXT,
+          operator_id TEXT NOT NULL,
+          target_worker_id TEXT NOT NULL,
+          work_date TEXT NOT NULL,
+          operation_type TEXT NOT NULL,
+          before_value TEXT,
+          after_value TEXT,
+          reason TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS work_log_audit_company_date_idx
+          ON work_log_audit_events(company_id, work_date);
+        CREATE INDEX IF NOT EXISTS work_log_audit_worker_date_idx
+          ON work_log_audit_events(target_worker_id, work_date);
         CREATE INDEX IF NOT EXISTS work_logs_sync_status_idx
           ON work_logs(sync_status);
         CREATE TABLE IF NOT EXISTS sync_operations (
@@ -194,6 +217,20 @@ function mapSyncConflict(row: BackupSyncConflictRow): BackupSyncConflictRecordIn
   };
 }
 
+function mapWorkLogAuditEvent(
+  row: BackupWorkLogAuditEventRow
+): BackupWorkLogAuditEventRecordInput {
+  return {
+    ...row,
+    before_value: row.before_value
+      ? (JSON.parse(row.before_value) as BackupWorkLogAuditEventRecordInput["before_value"])
+      : null,
+    after_value: row.after_value
+      ? (JSON.parse(row.after_value) as BackupWorkLogAuditEventRecordInput["after_value"])
+      : null
+  };
+}
+
 function mapBackupMetadata(row: BackupMetadataRow): BackupMetadataRecordInput {
   return {
     id: row.id,
@@ -236,7 +273,7 @@ async function insertBackupMetadata(
     [
       input.id,
       input.companyId,
-      1,
+      2,
       input.fileName,
       input.createdBy,
       input.createdAt,
@@ -323,6 +360,42 @@ async function insertWorkLog(
   );
 }
 
+async function insertRestoredWorkLogAuditEvent(
+  db: SQLite.SQLiteDatabase,
+  event: BackupWorkLogAuditEventRecordInput
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO work_log_audit_events (
+      id,
+      company_id,
+      work_log_id,
+      batch_id,
+      operator_id,
+      target_worker_id,
+      work_date,
+      operation_type,
+      before_value,
+      after_value,
+      reason,
+      created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      event.id,
+      event.company_id,
+      event.work_log_id,
+      event.batch_id,
+      event.operator_id,
+      event.target_worker_id,
+      event.work_date,
+      event.operation_type,
+      event.before_value ? JSON.stringify(event.before_value) : null,
+      event.after_value ? JSON.stringify(event.after_value) : null,
+      event.reason,
+      event.created_at
+    ]
+  );
+}
+
 async function insertSyncConflict(
   db: SQLite.SQLiteDatabase,
   conflict: BackupSyncConflictRecordInput
@@ -400,6 +473,10 @@ export const localBackupRepository = {
       "SELECT * FROM work_logs WHERE company_id = ? ORDER BY work_date DESC, updated_at DESC",
       [companyId]
     );
+    const workLogAuditEvents = await db.getAllAsync<BackupWorkLogAuditEventRow>(
+      "SELECT * FROM work_log_audit_events WHERE company_id = ? ORDER BY created_at DESC",
+      [companyId]
+    );
     const syncOperations = await db.getAllAsync<BackupSyncOperationRow>(
       "SELECT * FROM sync_operations WHERE company_id = ? ORDER BY created_at ASC",
       [companyId]
@@ -416,6 +493,7 @@ export const localBackupRepository = {
     return {
       workers,
       workLogs,
+      workLogAuditEvents: workLogAuditEvents.map(mapWorkLogAuditEvent),
       syncOperations: syncOperations.map(mapSyncOperation),
       syncConflicts: syncConflicts.map(mapSyncConflict),
       backupMetadata: backupMetadata.map(mapBackupMetadata)
@@ -466,6 +544,9 @@ export const localBackupRepository = {
       await db.runAsync("DELETE FROM sync_conflicts WHERE company_id = ?", [
         context.companyId
       ]);
+      await db.runAsync("DELETE FROM work_log_audit_events WHERE company_id = ?", [
+        context.companyId
+      ]);
       await db.runAsync("DELETE FROM work_logs WHERE company_id = ?", [
         context.companyId
       ]);
@@ -482,6 +563,10 @@ export const localBackupRepository = {
 
       for (const workLog of backup.data.workLogs) {
         await insertWorkLog(db, workLog);
+      }
+
+      for (const event of backup.data.workLogAuditEvents) {
+        await insertRestoredWorkLogAuditEvent(db, event);
       }
 
       for (const conflict of backup.data.syncConflicts) {
@@ -501,6 +586,7 @@ export const localBackupRepository = {
         entityCounts: {
           restoredWorkers: backup.data.workers.length,
           restoredWorkLogs: backup.data.workLogs.length,
+          restoredWorkLogAuditEvents: backup.data.workLogAuditEvents.length,
           restoredSyncConflicts: backup.data.syncConflicts.length,
           skippedSyncOperations: backup.data.syncOperations.length,
           clearedSyncOperations
@@ -518,6 +604,7 @@ export const localBackupRepository = {
     return {
       restoredWorkers: backup.data.workers.length,
       restoredWorkLogs: backup.data.workLogs.length,
+      restoredWorkLogAuditEvents: backup.data.workLogAuditEvents.length,
       restoredSyncConflicts: backup.data.syncConflicts.length,
       clearedSyncOperations,
       restoredBackupMetadata: backup.data.backupMetadata.length + 1,

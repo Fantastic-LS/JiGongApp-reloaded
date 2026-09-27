@@ -4,5 +4,5 @@ export const exportsModuleDefinition = {
   name: "exports",
   path: "exports",
   description: "Excel 导出和导出权限边界模块。",
-  status: "shell"
+  status: "implemented"
 } satisfies ApiModuleDefinition;

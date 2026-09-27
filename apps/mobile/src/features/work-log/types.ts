@@ -21,13 +21,15 @@ export type WorkLogFormValues = {
   workDate: string;
   workUnit: WorkUnit;
   remark: string;
+  correctionReason?: string;
 };
 
 export type BatchWorkLogFormValues = {
   workerIds: string[];
-  workDate: string;
+  workDates: string[];
   workUnit: WorkUnit;
   remark: string;
+  correctionReason: string;
 };
 
 export type BatchWorkLogSkippedItem = {
@@ -35,11 +37,13 @@ export type BatchWorkLogSkippedItem = {
   workerName: string;
   existingWorkLogId: string;
   workDate: string;
+  reason: string;
 };
 
 export type BatchWorkLogFailedItem = {
   workerId: string;
   workerName: string;
+  workDate: string;
   reason: string;
 };
 
@@ -54,4 +58,29 @@ export type WorkLogListFilters = {
   workerId?: string;
   startDate?: string;
   endDate?: string;
+};
+
+export type LocalWorkLogAuditValue = {
+  workDate: string;
+  workUnit: WorkUnit;
+  remark: string | null;
+};
+
+export type LocalWorkLogAuditEvent = {
+  id: string;
+  companyId: string;
+  workLogId: string;
+  batchId: string | null;
+  operatorId: string;
+  targetWorkerId: string;
+  workDate: string;
+  operationType: "CREATE" | "UPDATE" | "DELETE";
+  beforeValue: LocalWorkLogAuditValue | null;
+  afterValue: LocalWorkLogAuditValue | null;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type LocalWorkLogAuditListItem = LocalWorkLogAuditEvent & {
+  targetWorkerName: string;
 };

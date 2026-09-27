@@ -461,12 +461,18 @@ export function createPostgresAuthRepository(
         return false;
       }
 
-      await db
+      const [consumed] = await db
         .update(smsVerificationCodes)
         .set({ consumedAt: now })
-        .where(eq(smsVerificationCodes.id, row.id));
+        .where(
+          and(
+            eq(smsVerificationCodes.id, row.id),
+            isNull(smsVerificationCodes.consumedAt)
+          )
+        )
+        .returning({ id: smsVerificationCodes.id });
 
-      return true;
+      return Boolean(consumed);
     },
 
     async createUser(

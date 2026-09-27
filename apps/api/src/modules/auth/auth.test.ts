@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createApiApp } from "../../app.js";
+import { companiesRepository } from "../companies/repository.js";
 import { authRepository, createAuthRepository } from "./repository.js";
 
 const phone = "13800138000";
@@ -39,6 +40,7 @@ async function sendVerificationCode(
 describe("auth API", () => {
   beforeEach(async () => {
     process.env.ALLOW_DEV_VERIFICATION_CODE = "true";
+    await companiesRepository.resetForTests();
     await authRepository.resetForTests();
   });
 

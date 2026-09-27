@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   varchar
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 import {
   INVITATION_STATUSES,
@@ -250,7 +251,49 @@ export const workLogs = pgTable(
       table.workerId,
       table.workDate
     ),
-    updatedAtIdx: index("work_logs_updated_at_idx").on(table.updatedAt)
+    updatedAtIdx: index("work_logs_updated_at_idx").on(table.updatedAt),
+    activeWorkerDateIdx: uniqueIndex("work_logs_worker_date_active_idx")
+      .on(table.workerId, table.workDate)
+      .where(sql`deleted_at IS NULL`)
+  })
+);
+
+export const workLogAuditEvents = pgTable(
+  "work_log_audit_events",
+  {
+    id: text("id").primaryKey(),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id),
+    workLogId: text("work_log_id")
+      .notNull()
+      .references(() => workLogs.id),
+    batchId: text("batch_id"),
+    operatorId: text("operator_id")
+      .notNull()
+      .references(() => users.id),
+    targetWorkerId: text("target_worker_id")
+      .notNull()
+      .references(() => workers.id),
+    workDate: date("work_date", { mode: "string" })
+      .$type<BusinessDateInput>()
+      .notNull(),
+    operationType: text("operation_type").$type<"CREATE" | "UPDATE" | "DELETE">().notNull(),
+    beforeValue: jsonb("before_value").$type<Record<string, unknown> | null>(),
+    afterValue: jsonb("after_value").$type<Record<string, unknown> | null>(),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull()
+  },
+  (table) => ({
+    companyDateIdx: index("work_log_audit_company_date_idx").on(
+      table.companyId,
+      table.workDate
+    ),
+    workerDateIdx: index("work_log_audit_worker_date_idx").on(
+      table.targetWorkerId,
+      table.workDate
+    ),
+    batchIdx: index("work_log_audit_batch_idx").on(table.batchId)
   })
 );
 

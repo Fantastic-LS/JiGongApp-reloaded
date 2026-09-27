@@ -4,6 +4,6 @@ export const workLogsModuleDefinition = {
   name: "work-logs",
   path: "work-logs",
   description:
-    "Single-worker work logging, historical entry, edit, delete, and duplicate protection module.",
+    "Role-scoped single and batch work logging, historical correction, audit events, and duplicate protection module.",
   status: "implemented"
 } satisfies ApiModuleDefinition;

@@ -32,9 +32,10 @@ export function BatchWorkLogPanel({
 }) {
   const [search, setSearch] = useState("");
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
-  const [workDate, setWorkDate] = useState(formatBusinessDate());
+  const [workDatesText, setWorkDatesText] = useState(formatBusinessDate());
   const [workUnit, setWorkUnit] = useState<WorkUnitValue>(WorkUnit.FULL_DAY);
   const [remark, setRemark] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [result, setResult] = useState<BatchWorkLogResult | null>(null);
@@ -54,6 +55,17 @@ export function BatchWorkLogPanel({
         (worker.phone?.toLowerCase().includes(keyword) ?? false)
     );
   }, [search, workers]);
+
+  const workDates = useMemo(
+    () =>
+      workDatesText
+        .split(/[\s,，、;；]+/)
+        .map((value) => value.trim())
+        .filter(Boolean),
+    [workDatesText]
+  );
+  const hasDuplicateDates = new Set(workDates).size !== workDates.length;
+  const previewCount = selectedWorkerIds.length * workDates.length;
 
   const selectedVisibleCount = visibleWorkers.filter((worker) =>
     selectedWorkerIds.includes(worker.id)
@@ -102,9 +114,10 @@ export function BatchWorkLogPanel({
         context,
         {
           workerIds: selectedWorkerIds,
-          workDate,
+          workDates,
           workUnit,
-          remark
+          remark,
+          correctionReason
         },
         (completed, total) => {
           setProgressText(`已处理 ${completed}/${total}`);
@@ -132,7 +145,27 @@ export function BatchWorkLogPanel({
       return;
     }
 
-    if (selectedWorkerIds.length >= largeBatchThreshold) {
+    if (workDates.length === 0) {
+      setErrorMessage("请至少填写一个记工日期");
+      return;
+    }
+
+    if (hasDuplicateDates) {
+      setErrorMessage("日期列表中有重复日期，请检查后再提交");
+      return;
+    }
+
+    if (correctionReason.trim().length < 5) {
+      setErrorMessage("批量记工必须填写至少 5 个有效字符的原因");
+      return;
+    }
+
+    if (previewCount > 500) {
+      setErrorMessage("单次批量记工最多处理 500 条记录，请分批提交");
+      return;
+    }
+
+    if (previewCount >= largeBatchThreshold) {
       setConfirmVisible(true);
       return;
     }
@@ -211,12 +244,31 @@ export function BatchWorkLogPanel({
       )}
 
       <FormField
-        label="批量日期"
-        placeholder="YYYY-MM-DD"
-        value={workDate}
-        onChangeText={setWorkDate}
-        helperText="批量补工请填写过去日期。"
+        label="记工日期（支持多个）"
+        multiline
+        placeholder="YYYY-MM-DD，可用逗号或换行分隔"
+        value={workDatesText}
+        onChangeText={setWorkDatesText}
+        helperText="可填写不连续日期；每个日期都会为所选工人创建一条记录。"
       />
+
+      <Text style={styles.metaText}>
+        预览：{selectedWorkerIds.length} 人 × {workDates.length} 个日期 = {previewCount} 条记录
+        {hasDuplicateDates ? "；日期有重复" : ""}
+      </Text>
+      <Text style={styles.metaText}>
+        日期：{workDates.slice(0, 5).join("、") || "尚未填写"}
+        {workDates.length > 5 ? " 等共 " + workDates.length + " 天" : ""}
+      </Text>
+      <Text style={styles.metaText}>
+        工人：
+        {workers
+          .filter((worker) => selectedWorkerIds.includes(worker.id))
+          .slice(0, 5)
+          .map((worker) => worker.name)
+          .join("、") || "尚未选择"}
+        {selectedWorkerIds.length > 5 ? " 等共 " + selectedWorkerIds.length + " 人" : ""}
+      </Text>
 
       <View style={styles.formGroup}>
         <Text style={styles.label}>统一工种</Text>
@@ -249,6 +301,15 @@ export function BatchWorkLogPanel({
         onChangeText={setRemark}
       />
 
+      <FormField
+        label="补记原因（批量必填）"
+        multiline
+        placeholder="说明本次批量记工的原因"
+        value={correctionReason}
+        onChangeText={setCorrectionReason}
+        helperText="至少 5 个有效字符；这是审计原因，与普通备注分开保存。"
+      />
+
       <Pressable
         accessibilityRole="button"
         disabled={isSaving}
@@ -267,12 +328,12 @@ export function BatchWorkLogPanel({
           </Text>
           {result.skipped.length > 0 ? (
             <Text style={styles.metaText}>
-              已跳过重复：{result.skipped.map((item) => item.workerName).join("、")}
+              已跳过重复：{result.skipped.map((item) => `${item.workerName} ${item.workDate}（${item.reason}）`).join("；")}
             </Text>
           ) : null}
           {result.failed.length > 0 ? (
             <Text style={styles.errorText}>
-              失败：{result.failed.map((item) => `${item.workerName}: ${item.reason}`).join("；")}
+              失败：{result.failed.map((item) => `${item.workerName} ${item.workDate}: ${item.reason}`).join("；")}
             </Text>
           ) : null}
         </View>
@@ -287,7 +348,7 @@ export function BatchWorkLogPanel({
       <ConfirmationDialog
         cancelLabel="取消"
         confirmLabel="确认批量保存"
-        message={`将为 ${selectedWorkerIds.length} 名工人批量创建 ${workDate} 的记工记录。已有记录会被跳过。`}
+        message={`将为 ${selectedWorkerIds.length} 名工人、${workDates.length} 个日期创建最多 ${previewCount} 条记录。已有记录会明确跳过，不覆盖旧数据。`}
         onCancel={() => setConfirmVisible(false)}
         onConfirm={() => void executeBatchSave()}
         title="确认大批量记工"

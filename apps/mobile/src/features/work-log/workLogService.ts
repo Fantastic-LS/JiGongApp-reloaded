@@ -1,9 +1,12 @@
 import {
   Role,
+  batchCreateWorkLogsSchema,
+  businessDateSchema,
   canCreateWorkLog,
   canDeleteWorkLog,
   canEditWorkLog,
-  canViewWorker
+  canViewWorker,
+  isHistoricalBusinessDate
 } from "@worklog/shared";
 
 import { localWorkerRepository } from "@/features/worker/localWorkerRepository";
@@ -13,6 +16,7 @@ import { localWorkLogRepository } from "./localWorkLogRepository";
 import type {
   BatchWorkLogFormValues,
   BatchWorkLogResult,
+  LocalWorkLogAuditListItem,
   LocalWorkLog,
   WorkLogFormValues,
   WorkLogListFilters
@@ -29,8 +33,23 @@ function normalizeText(value: string): string | null {
   return trimmed ? trimmed : null;
 }
 
+function normalizeReason(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+function requireReason(value: string | undefined, message: string): string {
+  const reason = normalizeReason(value);
+
+  if (!reason || reason.length < 5) {
+    throw new Error(message);
+  }
+
+  return reason;
+}
+
 function isBusinessDate(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return businessDateSchema.safeParse(value).success;
 }
 
 async function requireVisibleWorker(
@@ -160,6 +179,14 @@ export const workLogService = {
     if (!isBusinessDate(values.workDate)) {
       throw new Error("记工日期必须使用 YYYY-MM-DD");
     }
+    const correctionReason = normalizeReason(values.correctionReason);
+
+    if (
+      isHistoricalBusinessDate(values.workDate) &&
+      (!correctionReason || correctionReason.length < 5)
+    ) {
+      throw new Error("历史日期补记必须填写至少 5 个有效字符的原因");
+    }
 
     const worker = await requireVisibleWorker(context, values.workerId);
 
@@ -175,7 +202,8 @@ export const workLogService = {
       workDate: values.workDate,
       workUnit: values.workUnit,
       remark: normalizeText(values.remark),
-      currentUserId: context.currentUserId
+      currentUserId: context.currentUserId,
+      correctionReason
     });
   },
 
@@ -184,12 +212,13 @@ export const workLogService = {
     values: BatchWorkLogFormValues,
     onProgress?: (completed: number, total: number) => void
   ): Promise<BatchWorkLogResult> {
-    if (!isBusinessDate(values.workDate)) {
-      throw new Error("记工日期必须使用 YYYY-MM-DD");
-    }
+    const parsed = batchCreateWorkLogsSchema.safeParse({
+      companyId: context.companyId,
+      ...values
+    });
 
-    if (values.workerIds.length === 0) {
-      throw new Error("请至少选择一个工人");
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues[0]?.message ?? "批量记工信息不正确");
     }
 
     const result: BatchWorkLogResult = {
@@ -197,55 +226,77 @@ export const workLogService = {
       skipped: [],
       failed: []
     };
+    const batchId =
+      "worklogbatch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
     let completed = 0;
+    const total = values.workerIds.length * values.workDates.length;
 
     for (const workerId of values.workerIds) {
+      let worker: LocalWorker | null = null;
+      let workerError: string | null = null;
       try {
-        const worker = await requireVisibleWorker(context, workerId);
-
+        worker = await requireVisibleWorker(context, workerId);
         if (!canCreateWorkLog(context.role, worker.ownerMemberId, context.currentMemberId)) {
+          workerError = "当前角色不能为该工人记工";
+        }
+      } catch (error) {
+        workerError = error instanceof Error ? error.message : "工人校验失败";
+      }
+
+      for (const workDate of values.workDates) {
+        try {
+          if (workerError || !worker) {
+            result.failed.push({
+              workerId,
+              workerName: worker?.name ?? workerId,
+              workDate,
+              reason: workerError ?? "工人不可用"
+            });
+            continue;
+          }
+
+          const existing = await localWorkLogRepository.findActiveByWorkerDate(
+            worker.id,
+            workDate
+          );
+
+          if (existing) {
+            result.skipped.push({
+              workerId: worker.id,
+              workerName: worker.name,
+              existingWorkLogId: existing.id,
+              workDate,
+              reason: "该工人该日期已有记录，未覆盖"
+            });
+            continue;
+          }
+
+          result.created.push(
+            await localWorkLogRepository.createWorkLog({
+              companyId: context.companyId,
+              workerId: worker.id,
+              workDate,
+              workUnit: values.workUnit,
+              remark: normalizeText(values.remark),
+              currentUserId: context.currentUserId,
+              correctionReason: requireReason(
+                values.correctionReason,
+                "批量记工必须填写原因"
+              ),
+              batchId
+            })
+          );
+        } catch (error) {
           result.failed.push({
             workerId,
-            workerName: worker.name,
-            reason: "当前角色不能为该工人记工"
+            workerName: worker?.name ?? workerId,
+            workDate,
+            reason: error instanceof Error ? error.message : "批量记工失败"
           });
-          continue;
+        } finally {
+          completed += 1;
+          onProgress?.(completed, total);
         }
-
-        const existing = await localWorkLogRepository.findActiveByWorkerDate(
-          worker.id,
-          values.workDate
-        );
-
-        if (existing) {
-          result.skipped.push({
-            workerId: worker.id,
-            workerName: worker.name,
-            existingWorkLogId: existing.id,
-            workDate: existing.workDate
-          });
-          continue;
-        }
-
-        result.created.push(
-          await localWorkLogRepository.createWorkLog({
-            companyId: context.companyId,
-            workerId: worker.id,
-            workDate: values.workDate,
-            workUnit: values.workUnit,
-            remark: normalizeText(values.remark),
-            currentUserId: context.currentUserId
-          })
-        );
-      } catch (error) {
-        result.failed.push({
-          workerId,
-          workerName: workerId,
-          reason: error instanceof Error ? error.message : "批量记工失败"
-        });
-      } finally {
-        completed += 1;
-        onProgress?.(completed, values.workerIds.length);
       }
     }
 
@@ -262,6 +313,10 @@ export const workLogService = {
     }
 
     const { workLog, worker } = await requireVisibleWorkLog(context, workLogId);
+    const correctionReason = requireReason(
+      values.correctionReason,
+      "修改记工必须填写至少 5 个有效字符的原因"
+    );
 
     if (!canEditWorkLog(context.role, worker.ownerMemberId, context.currentMemberId)) {
       throw new Error("当前角色不能编辑该记工记录");
@@ -274,13 +329,15 @@ export const workLogService = {
       workDate: values.workDate,
       workUnit: values.workUnit,
       remark: normalizeText(values.remark),
-      currentUserId: context.currentUserId
+      currentUserId: context.currentUserId,
+      correctionReason
     });
   },
 
   async deleteWorkLog(
     context: WorkerMutationContext,
-    workLogId: string
+    workLogId: string,
+    reason: string
   ): Promise<LocalWorkLog> {
     const { workLog, worker } = await requireVisibleWorkLog(context, workLogId);
 
@@ -288,6 +345,36 @@ export const workLogService = {
       throw new Error("当前角色不能删除该记工记录");
     }
 
-    return localWorkLogRepository.softDeleteWorkLog(workLog, context.currentUserId);
+    return localWorkLogRepository.softDeleteWorkLog(
+      workLog,
+      context.currentUserId,
+      requireReason(reason, "删除记工必须填写至少 5 个有效字符的原因")
+    );
+  },
+
+  async listAuditEvents(
+    context: WorkerMutationContext,
+    workerId?: string
+  ): Promise<LocalWorkLogAuditListItem[]> {
+    const visibleWorkers = await this.listVisibleWorkers(context);
+    const visibleIds = new Set(
+      visibleWorkers
+        .filter((worker) => !workerId || worker.id === workerId)
+        .map((worker) => worker.id)
+    );
+    const events = await localWorkLogRepository.listAuditEvents(
+      context.companyId,
+      workerId
+    );
+
+    const workerNameById = new Map(
+      visibleWorkers.map((worker) => [worker.id, worker.name])
+    );
+    return events
+      .filter((event) => visibleIds.has(event.targetWorkerId))
+      .map((event) => ({
+        ...event,
+        targetWorkerName: workerNameById.get(event.targetWorkerId) ?? event.targetWorkerId
+      }));
   }
 };

@@ -105,8 +105,8 @@ describe("single-worker work logging API", () => {
     process.env.ALLOW_DEV_VERIFICATION_CODE = "true";
     await companiesRepository.resetForTests();
     await authRepository.resetForTests();
-    workersRepository.resetForTests();
-    workLogsRepository.resetForTests();
+    await workersRepository.resetForTests();
+    await workLogsRepository.resetForTests();
   });
 
   it("creates historical work logs and rejects duplicate worker/date records", async () => {
@@ -128,7 +128,8 @@ describe("single-worker work logging API", () => {
         workerId: worker.id,
         workDate: "2026-04-01",
         workUnit: WorkUnit.FULL_DAY,
-        remark: "Historical entry"
+        remark: "Historical entry",
+        correctionReason: "核对纸质考勤表后补录"
       }
     });
     expect(create.statusCode).toBe(201);
@@ -142,7 +143,8 @@ describe("single-worker work logging API", () => {
         companyId: created.company.id,
         workerId: worker.id,
         workDate: "2026-04-01",
-        workUnit: WorkUnit.HALF_DAY
+        workUnit: WorkUnit.HALF_DAY,
+        correctionReason: "重复记录校验"
       }
     });
     expect(duplicate.statusCode).toBe(409);
@@ -184,7 +186,8 @@ describe("single-worker work logging API", () => {
         companyId: created.company.id,
         workerId: worker.id,
         workDate: "2026-05-01",
-        workUnit: WorkUnit.HALF_DAY
+        workUnit: WorkUnit.HALF_DAY,
+        correctionReason: "补录实际出勤"
       }
     });
     const second = await app.inject({
@@ -195,7 +198,8 @@ describe("single-worker work logging API", () => {
         companyId: created.company.id,
         workerId: worker.id,
         workDate: "2026-05-02",
-        workUnit: WorkUnit.FULL_DAY
+        workUnit: WorkUnit.FULL_DAY,
+        correctionReason: "补录实际出勤"
       }
     });
     expect(first.statusCode).toBe(201);
@@ -207,7 +211,8 @@ describe("single-worker work logging API", () => {
       headers: { authorization: `Bearer ${deputy.token}` },
       payload: {
         workUnit: WorkUnit.OVERTIME_HALF_DAY,
-        remark: "Edited"
+        remark: "Edited",
+        correctionReason: "修正工种与现场记录"
       }
     });
     expect(edit.statusCode).toBe(200);
@@ -217,14 +222,18 @@ describe("single-worker work logging API", () => {
       method: "PATCH",
       url: `/api/work-logs/${first.json().id}`,
       headers: { authorization: `Bearer ${deputy.token}` },
-      payload: { workDate: "2026-05-02" }
+      payload: {
+        workDate: "2026-05-02",
+        correctionReason: "修正日期并检查重复"
+      }
     });
     expect(duplicateEdit.statusCode).toBe(409);
 
     const deleted = await app.inject({
       method: "DELETE",
       url: `/api/work-logs/${first.json().id}`,
-      headers: { authorization: `Bearer ${deputy.token}` }
+      headers: { authorization: `Bearer ${deputy.token}` },
+      payload: { correctionReason: "该记录重复，需要撤销" }
     });
     expect(deleted.statusCode).toBe(200);
     expect(deleted.json().deletedAt).not.toBeNull();
@@ -280,7 +289,8 @@ describe("single-worker work logging API", () => {
         companyId: created.company.id,
         workerId: ownWorker.id,
         workDate: "2026-05-01",
-        workUnit: WorkUnit.FULL_DAY
+        workUnit: WorkUnit.FULL_DAY,
+        correctionReason: "补录组内实际出勤"
       }
     });
     expect(ownCreate.statusCode).toBe(201);
@@ -293,7 +303,8 @@ describe("single-worker work logging API", () => {
         companyId: created.company.id,
         workerId: otherWorker.id,
         workDate: "2026-05-01",
-        workUnit: WorkUnit.FULL_DAY
+        workUnit: WorkUnit.FULL_DAY,
+        correctionReason: "越权请求校验"
       }
     });
     expect(otherCreate.statusCode).toBe(403);
@@ -301,9 +312,129 @@ describe("single-worker work logging API", () => {
     const deleteOwn = await app.inject({
       method: "DELETE",
       url: `/api/work-logs/${ownCreate.json().id}`,
-      headers: { authorization: `Bearer ${leader.token}` }
+      headers: { authorization: `Bearer ${leader.token}` },
+      payload: { correctionReason: "验证组长删除权限" }
     });
     expect(deleteOwn.statusCode).toBe(403);
+
+    await app.close();
+  });
+});
+
+describe("batch and audit work logging API", () => {
+  beforeEach(async () => {
+    process.env.ALLOW_DEV_VERIFICATION_CODE = "true";
+    await companiesRepository.resetForTests();
+    await authRepository.resetForTests();
+    await workersRepository.resetForTests();
+    await workLogsRepository.resetForTests();
+  });
+
+  it("requires a meaningful reason for historical work logs", async () => {
+    const app = await createApiApp({ logger: false });
+    const main = await registerUser(app, "13800138000");
+    const created = await createCompany(app, main.token);
+    const worker = await createWorker(app, {
+      token: main.token,
+      companyId: created.company.id,
+      name: "Worker A"
+    });
+
+    for (const correctionReason of [undefined, "    ", "短"]) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/work-logs",
+        headers: { authorization: `Bearer ${main.token}` },
+        payload: {
+          companyId: created.company.id,
+          workerId: worker.id,
+          workDate: "2026-08-01",
+          workUnit: WorkUnit.FULL_DAY,
+          ...(correctionReason === undefined ? {} : { correctionReason })
+        }
+      });
+      expect(response.statusCode).toBe(400);
+    }
+
+    await app.close();
+  });
+
+  it("returns per-item batch results and persists auditable events without overwriting duplicates", async () => {
+    const app = await createApiApp({ logger: false });
+    const main = await registerUser(app, "13800138000");
+    const created = await createCompany(app, main.token);
+    const worker = await createWorker(app, {
+      token: main.token,
+      companyId: created.company.id,
+      name: "Worker A"
+    });
+
+    const original = await app.inject({
+      method: "POST",
+      url: "/api/work-logs",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        companyId: created.company.id,
+        workerId: worker.id,
+        workDate: "2026-08-01",
+        workUnit: WorkUnit.HALF_DAY,
+        correctionReason: "核对原始考勤记录"
+      }
+    });
+    expect(original.statusCode).toBe(201);
+
+    const batch = await app.inject({
+      method: "POST",
+      url: "/api/work-logs/batch",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        companyId: created.company.id,
+        workerIds: [worker.id, "missing-worker"],
+        workDates: ["2026-08-01", "2026-08-02"],
+        workUnit: WorkUnit.FULL_DAY,
+        remark: "班组施工",
+        correctionReason: "根据班组考勤表批量补录"
+      }
+    });
+
+    expect(batch.statusCode).toBe(201);
+    expect(batch.json().created).toHaveLength(1);
+    expect(batch.json().skipped).toHaveLength(1);
+    expect(batch.json().skipped[0].reason).toMatch(/existing data was preserved/);
+    expect(batch.json().failed).toHaveLength(2);
+    expect(batch.json().failed.every((item: { reason: string }) => item.reason.length > 0)).toBe(true);
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/work-logs/${original.json().id}`,
+      headers: { authorization: `Bearer ${main.token}` }
+    });
+    expect(detail.json().workUnit).toBe(WorkUnit.HALF_DAY);
+
+    const audit = await app.inject({
+      method: "GET",
+      url: `/api/work-logs/audit?companyId=${created.company.id}`,
+      headers: { authorization: `Bearer ${main.token}` }
+    });
+    expect(audit.statusCode).toBe(200);
+    const batchEvents = audit.json().filter(
+      (event: { batchId: string | null }) => event.batchId === batch.json().batchId
+    );
+    expect(batchEvents).toHaveLength(1);
+    expect(batchEvents[0]).toMatchObject({
+      operatorId: main.user.id,
+      targetWorkerId: worker.id,
+      workDate: "2026-08-02",
+      operationType: "CREATE",
+      beforeValue: null,
+      afterValue: {
+        workDate: "2026-08-02",
+        workUnit: WorkUnit.FULL_DAY,
+        remark: "班组施工"
+      },
+      reason: "根据班组考勤表批量补录"
+    });
+    expect(batchEvents[0].createdAt).toBeTruthy();
 
     await app.close();
   });

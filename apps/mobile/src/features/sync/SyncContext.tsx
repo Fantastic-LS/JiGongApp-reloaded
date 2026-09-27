@@ -11,11 +11,17 @@ import {
 import { AppState } from "react-native";
 
 import { useAuthSession } from "@/features/auth/AuthSessionContext";
+import { isSessionInvalidationError } from "@/features/auth/sessionInvalidation";
 import { useCompanyAccess } from "@/features/company/CompanyAccessContext";
 
 import { subscribeToLocalMutations } from "./syncEvents";
 import { syncService } from "./syncService";
-import type { LocalSyncSummary, SyncRunResult } from "./types";
+import type {
+  LocalSyncConflict,
+  LocalSyncSummary,
+  SyncConflictResolution,
+  SyncRunResult
+} from "./types";
 
 type SyncConnectionState = "idle" | "syncing" | "error";
 type SyncTrigger = "login" | "foreground" | "local_mutation" | "manual";
@@ -23,9 +29,15 @@ type SyncTrigger = "login" | "foreground" | "local_mutation" | "manual";
 type SyncContextValue = {
   state: SyncConnectionState;
   summary: LocalSyncSummary | null;
+  conflicts: LocalSyncConflict[];
   lastRunResult: SyncRunResult | null;
   errorMessage: string | null;
   refreshSummary(): Promise<void>;
+  refreshConflicts(): Promise<void>;
+  resolveConflict(
+    conflictId: string,
+    resolution: SyncConflictResolution
+  ): Promise<void>;
   syncNow(trigger?: SyncTrigger): Promise<SyncRunResult | null>;
 };
 
@@ -36,6 +48,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
   const companyAccess = useCompanyAccess();
   const [state, setState] = useState<SyncConnectionState>("idle");
   const [summary, setSummary] = useState<LocalSyncSummary | null>(null);
+  const [conflicts, setConflicts] = useState<LocalSyncConflict[]>([]);
   const [lastRunResult, setLastRunResult] = useState<SyncRunResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const isRunningRef = useRef(false);
@@ -56,6 +69,25 @@ export function SyncProvider({ children }: PropsWithChildren) {
 
     setSummary(await syncService.getSummary(companyId));
   }, [companyId]);
+
+  const refreshConflicts = useCallback(async () => {
+    if (!companyId) {
+      setConflicts([]);
+      return;
+    }
+    setConflicts(await syncService.listConflicts(companyId));
+  }, [companyId]);
+
+  const resolveConflict = useCallback(
+    async (conflictId: string, resolution: SyncConflictResolution) => {
+      if (!companyId) {
+        throw new Error("当前没有公司上下文");
+      }
+      await syncService.resolveConflict(companyId, conflictId, resolution);
+      await Promise.all([refreshSummary(), refreshConflicts()]);
+    },
+    [companyId, refreshConflicts, refreshSummary]
+  );
 
   const syncNow = useCallback(
     async (_trigger: SyncTrigger = "manual"): Promise<SyncRunResult | null> => {
@@ -82,13 +114,22 @@ export function SyncProvider({ children }: PropsWithChildren) {
             companyId
           });
           setLastRunResult(latestResult);
-          await refreshSummary();
+          await Promise.all([refreshSummary(), refreshConflicts()]);
         } while (rerunRequestedRef.current);
 
         setState("idle");
         return latestResult;
       } catch (error) {
-        await refreshSummary();
+        await Promise.all([refreshSummary(), refreshConflicts()]);
+
+        if (isSessionInvalidationError(error)) {
+          await auth.invalidateSession();
+          setLastRunResult(null);
+          setState("idle");
+          setErrorMessage(null);
+          return null;
+        }
+
         setState("error");
         setErrorMessage(error instanceof Error ? error.message : "同步失败");
         return null;
@@ -96,12 +137,16 @@ export function SyncProvider({ children }: PropsWithChildren) {
         isRunningRef.current = false;
       }
     },
-    [auth.token, canSync, companyId, refreshSummary]
+    [auth, canSync, companyId, refreshConflicts, refreshSummary]
   );
 
   useEffect(() => {
     void refreshSummary();
   }, [refreshSummary]);
+
+  useEffect(() => {
+    void refreshConflicts();
+  }, [refreshConflicts]);
 
   useEffect(() => {
     if (canSync) {
@@ -133,12 +178,25 @@ export function SyncProvider({ children }: PropsWithChildren) {
     () => ({
       state,
       summary,
+      conflicts,
       lastRunResult,
       errorMessage,
       refreshSummary,
+      refreshConflicts,
+      resolveConflict,
       syncNow
     }),
-    [errorMessage, lastRunResult, refreshSummary, state, summary, syncNow]
+    [
+      conflicts,
+      errorMessage,
+      lastRunResult,
+      refreshConflicts,
+      refreshSummary,
+      resolveConflict,
+      state,
+      summary,
+      syncNow
+    ]
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;

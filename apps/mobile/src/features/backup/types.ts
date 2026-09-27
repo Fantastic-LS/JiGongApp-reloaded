@@ -29,6 +29,7 @@ export type BackupPreview = {
   companyName: string;
   workerCount: number;
   workLogCount: number;
+  workLogAuditEventCount: number;
   syncOperationCount: number;
   syncConflictCount: number;
   backupMetadataCount: number;
@@ -53,6 +54,7 @@ export type ParsedBackupResult = {
 export type RestoreResult = {
   restoredWorkers: number;
   restoredWorkLogs: number;
+  restoredWorkLogAuditEvents: number;
   restoredSyncConflicts: number;
   clearedSyncOperations: number;
   restoredBackupMetadata: number;
@@ -89,6 +91,21 @@ export type BackupWorkLogRow = {
   deleted_at: string | null;
   server_version: number;
   sync_status: SyncStatus;
+};
+
+export type BackupWorkLogAuditEventRow = {
+  id: string;
+  company_id: string;
+  work_log_id: string;
+  batch_id: string | null;
+  operator_id: string;
+  target_worker_id: string;
+  work_date: string;
+  operation_type: "CREATE" | "UPDATE" | "DELETE";
+  before_value: string | null;
+  after_value: string | null;
+  reason: string | null;
+  created_at: string;
 };
 
 export type BackupSyncOperationRow = {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   WorkUnit,
@@ -39,7 +39,8 @@ function createEmptyForm(workerId = ""): WorkLogFormValues {
     workerId,
     workDate: formatBusinessDate(),
     workUnit: WorkUnit.FULL_DAY,
-    remark: ""
+    remark: "",
+    correctionReason: ""
   };
 }
 
@@ -48,7 +49,8 @@ function toFormValues(workLog: LocalWorkLog): WorkLogFormValues {
     workerId: workLog.workerId,
     workDate: workLog.workDate,
     workUnit: workLog.workUnit,
-    remark: workLog.remark ?? ""
+    remark: workLog.remark ?? "",
+    correctionReason: ""
   };
 }
 
@@ -86,6 +88,7 @@ function getSyncLabel(workLog: LocalWorkLog): string {
 
 export function SingleWorkLogScreen() {
   const params = useLocalSearchParams<{ workerId?: string }>();
+  const router = useRouter();
   const companyAccess = useCompanyAccess();
   const [workerSearch, setWorkerSearch] = useState("");
   const [workers, setWorkers] = useState<LocalWorker[]>([]);
@@ -282,7 +285,11 @@ export function SingleWorkLogScreen() {
     setSuccessMessage(null);
 
     try {
-      await workLogService.deleteWorkLog(workLogContext, workLogToDelete.id);
+      await workLogService.deleteWorkLog(
+        workLogContext,
+        workLogToDelete.id,
+        formValues.correctionReason ?? ""
+      );
       setSuccessMessage("记工记录已软删除，并已加入同步队列。");
       setWorkLogToDelete(null);
       setSelectedWorkLog(null);
@@ -293,7 +300,13 @@ export function SingleWorkLogScreen() {
     } finally {
       setIsLoading(false);
     }
-  }, [loadWorkLogs, resetCreateForm, workLogContext, workLogToDelete]);
+  }, [
+    formValues.correctionReason,
+    loadWorkLogs,
+    resetCreateForm,
+    workLogContext,
+    workLogToDelete
+  ]);
 
   if (companyAccess.status === "loading") {
     return <LoadingState title="正在加载公司权限" message="记工页面依赖当前公司和角色上下文。" />;
@@ -335,7 +348,22 @@ export function SingleWorkLogScreen() {
       ) : null}
 
       <View style={styles.panel}>
-        <Text style={styles.sectionTitle}>选择工人</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.sectionTitle}>选择工人</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() =>
+              router.push(
+                selectedWorker
+                  ? `/work-logs/audit?workerId=${selectedWorker.id}`
+                  : "/work-logs/audit"
+              )
+            }
+            style={styles.secondaryButton}
+          >
+            <Text style={styles.secondaryButtonText}>查看审计记录</Text>
+          </Pressable>
+        </View>
         <FormField
           label="搜索工人"
           placeholder="姓名或手机号"
@@ -428,6 +456,17 @@ export function SingleWorkLogScreen() {
           }
         />
 
+        <FormField
+          label="补记/修改原因"
+          multiline
+          placeholder="历史补记、修改或删除时必填"
+          value={formValues.correctionReason ?? ""}
+          onChangeText={(correctionReason) =>
+            setFormValues((current) => ({ ...current, correctionReason }))
+          }
+          helperText="历史日期补记、修改和删除至少填写 5 个有效字符；不会与普通备注混用。"
+        />
+
         <View style={styles.rowActions}>
           <Pressable
             accessibilityRole="button"
@@ -492,7 +531,7 @@ export function SingleWorkLogScreen() {
       <ConfirmationDialog
         cancelLabel="取消"
         confirmLabel="确认删除"
-        message="删除后会软删除该记工记录并生成待同步删除操作，不会硬删除历史数据。"
+        message="删除需要填写补记/修改原因。确认后会软删除记录、保存审计事件并加入同步队列。"
         onCancel={() => setWorkLogToDelete(null)}
         onConfirm={() => void confirmDelete()}
         title={`删除 ${workLogToDelete?.workDate ?? ""} 记工记录`}

@@ -80,7 +80,7 @@ describe("worker management API", () => {
     process.env.ALLOW_DEV_VERIFICATION_CODE = "true";
     await companiesRepository.resetForTests();
     await authRepository.resetForTests();
-    workersRepository.resetForTests();
+    await workersRepository.resetForTests();
   });
 
   it("lets MAIN_BOSS create assigned and unassigned workers and filter them", async () => {
@@ -302,20 +302,20 @@ describe("worker management API", () => {
     expect(workerResponse.statusCode).toBe(201);
     const workerId = workerResponse.json<{ id: string }>().id;
 
-    workersRepository.addWorkLogForTests({
+    await workersRepository.addWorkLogForTests({
       companyId: created.company.id,
       workerId,
       workDate: "2026-04-01",
       workUnit: WorkUnit.FULL_DAY
     });
-    workersRepository.addWorkLogForTests({
+    await workersRepository.addWorkLogForTests({
       companyId: created.company.id,
       workerId,
       workDate: "2026-04-05",
       workUnit: WorkUnit.HALF_DAY,
       remark: "range remark"
     });
-    workersRepository.addWorkLogForTests({
+    await workersRepository.addWorkLogForTests({
       companyId: created.company.id,
       workerId,
       workDate: "2026-05-01",

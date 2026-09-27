@@ -192,6 +192,8 @@ API 当前公司协作仓储可通过 `COMPANY_REPOSITORY_MODE=postgres` 切换�
 | `serverVersion` | 服务端版本。 |
 | `syncStatus` | 移动端本地同步状态，云端不需要该字段。 |
 
+API 当前业务仓储可通过 `BUSINESS_REPOSITORY_MODE=postgres` 切换到 PostgreSQL，覆盖 `workers`、`work_logs` 和 `sync_operations` 的持久化路径。默认开发模式仍可使用内存实现便于快速测试。
+
 ### `WorkerAssignment`
 
 首版数据库不单独建立 `worker_assignments` 表，直接使用 `workers.owner_member_id` 表达当前归属关系。
@@ -216,7 +218,34 @@ API 当前公司协作仓储可通过 `COMPANY_REPOSITORY_MODE=postgres` 切换�
 | `serverVersion` | 服务端版本。 |
 | `syncStatus` | 移动端本地同步状态，云端不需要该字段。 |
 
-首版 schema 暂不增加 `companyId + workerId + workDate` 唯一约束，允许后续在业务层明确“同日覆盖”或“多条明细”规则。实现记工 service 前必须补充该业务规则。
+PostgreSQL 和 SQLite 均对未软删除记录增加 worker_id + work_date partial unique index；删除记录不阻止同一工人该日期重新记工。插入前仍由业务 service 给出可读的重复提示，数据库索引处理并发竞态。既有重复记录不会自动清理，migration 会失败并要求先人工核对。
+
+### WorkLogAuditEvent
+
+不可变更的记工审计事件，移动端 SQLite 本地保存并进入同步 payload，服务端 PostgreSQL 在同一事务中落库。
+
+| 字段 | 说明 |
+| --- | --- |
+| id | 客户端生成的稳定事件 ID，用于同步幂等。 |
+| companyId | 所属公司。 |
+| workLogId | 对应记工记录。 |
+| batchId | 可空；相同值的事件属于同一次批量操作。 |
+| operatorId | 移动端本地记录当前登录用户；服务端同步时由认证身份重新确定。 |
+| targetWorkerId | 目标工人。 |
+| workDate | 本次操作针对的业务日期。 |
+| operationType | CREATE、UPDATE 或 DELETE。 |
+| beforeValue / afterValue | 原值和新值快照，包含日期、工种和普通备注。 |
+| reason | 补记/修改/删除原因；常规当天单人创建可空，补记和修改删除必须填写。 |
+| createdAt | 操作发生时间；服务端事件使用服务端时间。 |
+
+批量审计使用多个 WorkLogAuditEvent 共用 batchId 进行分组，不另建 WorkLogBatch 主表。每个记工日期/工人的成功项单独提交；重复项和失败项在结果中列明，不覆盖已有值。
+
+## PostgreSQL migration
+
+- Migration runner 为 apps/api/src/db/migrate.ts，记录版本于 worklog_schema_migrations。
+- 0001_initial_schema.sql 为幂等基线，可初始化空数据库或和既有 schema 协同。
+- 0002_work_log_audit.sql 增加审计事件表和活动日期唯一索引；若存在活动重复值则停止，不丢弃旧数据。
+- 运行迁移前必须确认 DATABASE_URL 指向隔离的测试数据库；本轮没有对任何生产数据库执行 migration。
 
 ### `SyncOperation`
 
@@ -239,6 +268,8 @@ API 当前公司协作仓储可通过 `COMPANY_REPOSITORY_MODE=postgres` 切换�
 | `createdAt` / `updatedAt` | 时间戳。 |
 
 移动端该表是待同步队列；云端该表用于 `clientMutationId` 幂等处理和结果审计。
+
+API 当前 `sync` repository 可通过 `BUSINESS_REPOSITORY_MODE=postgres` 持久化已处理 mutation 结果，避免服务端重启后丢失幂等判断。
 
 ### `SyncConflict`
 
@@ -321,7 +352,7 @@ API 当前公司协作仓储可通过 `COMPANY_REPOSITORY_MODE=postgres` 切换�
 
 ## 当前实现：完整本地备份数据落点
 
-- 备份文件结构校验 schema 位于 `packages/shared/src/schemas/index.ts` 的 `localBackupFileSchema`，格式名为 `worklog-local-backup`，当前版本为 `1`。
+备份文件结构校验 schema 位于 packages/shared/src/schemas/index.ts 的 localBackupFileSchema。版本 2 包含 workLogAuditEvents，并仍可读取版本 1（按无审计事件兼容）。
 - 移动端备份仓储位于 `apps/mobile/src/features/backup/localBackupRepository.ts`，直接读取本地 SQLite 的 `workers`、`work_logs`、`sync_operations`、`sync_conflicts`、`backup_metadata`。
 - 备份文件包含公司和成员快照，但不把登录 token、安全存储 key、密码哈希或短信验证码写入备份。
 - `backup_metadata` 用于记录导出与恢复审计，字段包含备份版本、文件名、创建人、实体数量、是否包含待同步操作和恢复状态。

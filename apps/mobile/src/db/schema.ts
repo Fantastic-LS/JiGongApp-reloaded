@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 import {
@@ -220,7 +221,41 @@ export const workLogs = sqliteTable(
       table.workerId,
       table.workDate
     ),
-    syncStatusIdx: index("work_logs_sync_status_idx").on(table.syncStatus)
+    syncStatusIdx: index("work_logs_sync_status_idx").on(table.syncStatus),
+    activeWorkerDateIdx: uniqueIndex("work_logs_worker_date_active_idx")
+      .on(table.workerId, table.workDate)
+      .where(sql`deleted_at IS NULL`)
+  })
+);
+
+export const workLogAuditEvents = sqliteTable(
+  "work_log_audit_events",
+  {
+    id: text("id").primaryKey(),
+    companyId: text("company_id").notNull(),
+    workLogId: text("work_log_id").notNull(),
+    batchId: text("batch_id"),
+    operatorId: text("operator_id").notNull(),
+    targetWorkerId: text("target_worker_id").notNull(),
+    workDate: text("work_date").$type<BusinessDateInput>().notNull(),
+    operationType: text("operation_type", { enum: ["CREATE", "UPDATE", "DELETE"] })
+      .$type<"CREATE" | "UPDATE" | "DELETE">()
+      .notNull(),
+    beforeValue: text("before_value", { mode: "json" }).$type<JsonRecord | null>(),
+    afterValue: text("after_value", { mode: "json" }).$type<JsonRecord | null>(),
+    reason: text("reason"),
+    createdAt: text("created_at").$type<IsoDateTimeString>().notNull()
+  },
+  (table) => ({
+    companyDateIdx: index("work_log_audit_company_date_idx").on(
+      table.companyId,
+      table.workDate
+    ),
+    workerDateIdx: index("work_log_audit_worker_date_idx").on(
+      table.targetWorkerId,
+      table.workDate
+    ),
+    batchIdx: index("work_log_audit_batch_idx").on(table.batchId)
   })
 );
 

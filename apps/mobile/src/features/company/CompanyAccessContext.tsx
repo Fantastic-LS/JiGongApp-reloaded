@@ -14,6 +14,7 @@ import type {
 } from "@worklog/shared";
 
 import { useAuthSession } from "@/features/auth/AuthSessionContext";
+import { isSessionInvalidationError } from "@/features/auth/sessionInvalidation";
 
 import { companyApi } from "./companyApi";
 import type {
@@ -104,10 +105,36 @@ export function CompanyAccessProvider({ children }: PropsWithChildren) {
       setCapabilities(permissions.capabilities);
       setStatus("ready");
     } catch (error) {
+      if (isSessionInvalidationError(error)) {
+        clearCompanyAccess();
+        await auth.invalidateSession();
+        return;
+      }
+
       setErrorMessage(error instanceof Error ? error.message : "公司协作信息加载失败");
       setStatus("error");
     }
-  }, [auth.status, auth.token, clearCompanyAccess]);
+  }, [auth, clearCompanyAccess]);
+
+  const runAuthenticatedAction = useCallback(
+    async (action: (token: string) => Promise<void>) => {
+      if (!auth.token) {
+        throw new Error("登录状态已失效，请重新登录");
+      }
+
+      try {
+        await action(auth.token);
+      } catch (error) {
+        if (isSessionInvalidationError(error)) {
+          clearCompanyAccess();
+          await auth.invalidateSession();
+        }
+
+        throw error;
+      }
+    },
+    [auth, clearCompanyAccess]
+  );
 
   useEffect(() => {
     void refreshCompanyAccess();
@@ -125,43 +152,33 @@ export function CompanyAccessProvider({ children }: PropsWithChildren) {
       errorMessage,
       refreshCompanyAccess,
       async createCompany(input) {
-        if (!auth.token) {
-          throw new Error("登录状态已失效，请重新登录");
-        }
-
-        await companyApi.createCompany(auth.token, input);
+        await runAuthenticatedAction(async (token) => {
+          await companyApi.createCompany(token, input);
+        });
         await refreshCompanyAccess();
       },
       async inviteMember(input) {
-        if (!auth.token) {
-          throw new Error("登录状态已失效，请重新登录");
-        }
-
-        await companyApi.inviteMember(auth.token, input);
+        await runAuthenticatedAction(async (token) => {
+          await companyApi.inviteMember(token, input);
+        });
         await refreshCompanyAccess();
       },
       async acceptInvitation(invitationId) {
-        if (!auth.token) {
-          throw new Error("登录状态已失效，请重新登录");
-        }
-
-        await companyApi.acceptInvitation(auth.token, invitationId);
+        await runAuthenticatedAction(async (token) => {
+          await companyApi.acceptInvitation(token, invitationId);
+        });
         await refreshCompanyAccess();
       },
       async updateMemberRole(memberId, input) {
-        if (!auth.token) {
-          throw new Error("登录状态已失效，请重新登录");
-        }
-
-        await companyApi.updateMemberRole(auth.token, memberId, input);
+        await runAuthenticatedAction(async (token) => {
+          await companyApi.updateMemberRole(token, memberId, input);
+        });
         await refreshCompanyAccess();
       },
       async removeMember(memberId) {
-        if (!auth.token) {
-          throw new Error("登录状态已失效，请重新登录");
-        }
-
-        await companyApi.removeMember(auth.token, memberId);
+        await runAuthenticatedAction(async (token) => {
+          await companyApi.removeMember(token, memberId);
+        });
         await refreshCompanyAccess();
       }
     }),
@@ -175,6 +192,7 @@ export function CompanyAccessProvider({ children }: PropsWithChildren) {
       members,
       pendingInvitations,
       refreshCompanyAccess,
+      runAuthenticatedAction,
       status
     ]
   );

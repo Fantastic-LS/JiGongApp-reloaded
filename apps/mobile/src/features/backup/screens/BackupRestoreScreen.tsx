@@ -26,7 +26,7 @@ import type {
 function previewSummary(preview: BackupPreview): string {
   return [
     `公司：${preview.companyName}`,
-    `工人：${preview.workerCount}，记工：${preview.workLogCount}`,
+    `工人：${preview.workerCount}，记工：${preview.workLogCount}，审计事件：${preview.workLogAuditEventCount}`,
     `同步队列：${preview.syncOperationCount}，待处理：${preview.pendingSyncOperationCount}`,
     `日期范围：${preview.earliestWorkDate ?? "无"} 至 ${preview.latestWorkDate ?? "无"}`
   ].join("\n");
@@ -298,7 +298,8 @@ export function BackupRestoreScreen() {
           <Text style={styles.sectionTitle}>恢复完成</Text>
           <Text style={styles.metaText}>
             已恢复工人 {restoreResult.restoredWorkers} 个、记工{" "}
-            {restoreResult.restoredWorkLogs} 条、冲突{" "}
+            {restoreResult.restoredWorkLogs} 条、审计事件{" "}
+            {restoreResult.restoredWorkLogAuditEvents} 条、冲突{" "}
             {restoreResult.restoredSyncConflicts} 条；已清空原本地同步队列{" "}
             {restoreResult.clearedSyncOperations} 条。审计记录：
             {restoreResult.restoreAuditId}

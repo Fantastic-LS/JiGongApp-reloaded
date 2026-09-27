@@ -41,6 +41,26 @@ export function formatBusinessDate(date = new Date()): string {
   ].join("-");
 }
 
+export function getCurrentBusinessDate(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const part = (type: "year" | "month" | "day") =>
+    parts.find((item) => item.type === type)?.value ?? "";
+
+  return [part("year"), part("month"), part("day")].join("-");
+}
+
+export function isHistoricalBusinessDate(
+  value: string,
+  today = getCurrentBusinessDate()
+): boolean {
+  return value < today;
+}
+
 export function formatBusinessMonth(date = new Date()): string {
   return [date.getFullYear(), padDatePart(date.getMonth() + 1)].join("-");
 }

@@ -24,6 +24,21 @@ export type LocalSyncSummary = {
   conflictCount: number;
 };
 
+export type LocalSyncConflict = {
+  id: string;
+  companyId: string;
+  entityType: SyncEntityTypeInput;
+  entityId: string;
+  localPayload: Record<string, unknown>;
+  serverPayload: Record<string, unknown>;
+  baseServerVersion: number | null;
+  serverVersion: number | null;
+  reason: string;
+  createdAt: string;
+};
+
+export type SyncConflictResolution = "KEEP_LOCAL" | "USE_SERVER";
+
 export type SyncRunResult = {
   pushedCount: number;
   pulledWorkers: number;
@@ -68,9 +83,33 @@ export type PulledWorkLog = {
   serverVersion: number;
 };
 
+export type PulledWorkLogAuditEvent = {
+  id: string;
+  companyId: string;
+  workLogId: string;
+  batchId: string | null;
+  operatorId: string;
+  targetWorkerId: string;
+  workDate: string;
+  operationType: "CREATE" | "UPDATE" | "DELETE";
+  beforeValue: {
+    workDate: string;
+    workUnit: WorkUnit;
+    remark: string | null;
+  } | null;
+  afterValue: {
+    workDate: string;
+    workUnit: WorkUnit;
+    remark: string | null;
+  } | null;
+  reason: string | null;
+  createdAt: string;
+};
+
 export type SyncPullResponse = {
   workers: PulledWorker[];
   workLogs: PulledWorkLog[];
+  workLogAuditEvents?: PulledWorkLogAuditEvent[];
   serverTime: string;
   nextCursor: string;
 };

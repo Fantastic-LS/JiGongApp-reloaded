@@ -2,6 +2,7 @@ import {
   loadApiRuntimeConfig,
   type ApiRepositoryMode,
   type AuthRepositoryMode,
+  type BusinessRepositoryMode,
   type CompanyRepositoryMode
 } from "../../config/runtime.js";
 
@@ -14,6 +15,7 @@ export type HealthPayload = {
     repositoryMode: ApiRepositoryMode;
     authRepositoryMode: AuthRepositoryMode;
     companyRepositoryMode: CompanyRepositoryMode;
+    businessRepositoryMode: BusinessRepositoryMode;
     databaseUrlConfigured: boolean;
     releaseReady: boolean;
     blockers: string[];
@@ -33,6 +35,7 @@ export const healthRepository = {
         repositoryMode: config.repositoryMode,
         authRepositoryMode: config.authRepositoryMode,
         companyRepositoryMode: config.companyRepositoryMode,
+        businessRepositoryMode: config.businessRepositoryMode,
         databaseUrlConfigured: config.databaseUrlConfigured,
         releaseReady: config.releaseReady,
         blockers: config.blockers

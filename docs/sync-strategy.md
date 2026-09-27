@@ -5,6 +5,7 @@
 ## 核心原则
 
 - 移动端先写本地 SQLite，再创建 `SyncOperation`。
+- 同一条本地业务 mutation 中，业务表写入与 `sync_operations` 入队必须同事务提交。
 - API 只接受经过身份认证和权限校验的同步操作。
 - 每个同步操作必须带 `clientMutationId`，服务端按该 ID 幂等处理。
 - 同步不得静默覆盖较新的本地或服务端数据。
@@ -123,19 +124,21 @@
 ## 当前实现：工人本地优先写入
 
 - 移动端工人新增、编辑、删除由 `localWorkerRepository` 先写入本地 SQLite `workers` 表。
+- `workers` 表写入与 `sync_operations(entity_type = workers)` 入队在同一事务中提交；如果任一步失败，整次本地 mutation 回滚，不留下“业务表已写、队列未入”的半成功状态。
 - 每次本地变更都会追加一条 `sync_operations`，`entity_type = workers`，`operation` 为 `CREATE`、`UPDATE` 或 `DELETE`。
 - 工人变更写入后将 `workers.sync_status` 标记为 `PENDING`；列表用该状态展示待同步、失败、冲突或已同步。
 - 删除工人只写入 `deleted_at` 并创建 `DELETE` 同步操作，不会删除历史 `work_logs`。
-- 当前移动端已生成同步队列记录，但真正的后台推送、重试和冲突合并处理仍由后续 sync 模块实现；不得把待同步数据静默标记为成功。
+- 当前移动端通过 sync 模块推送和拉取数据，并记录失败、冲突及重试状态；不得把待同步数据静默标记为成功。
 
 ## 当前实现：记工本地优先写入
 
 - 移动端单人工记录入由 `localWorkLogRepository` 先写入本地 SQLite `work_logs` 表。
+- `work_logs` 表写入与 `sync_operations(entity_type = work_logs)` 入队在同一事务中提交；如果任一步失败，整次本地 mutation 回滚，不留下永远无法同步的本地记录。
 - 新增、编辑、删除会追加 `sync_operations`，`entity_type = work_logs`，`operation` 为 `CREATE`、`UPDATE` 或 `DELETE`。
 - 本地变更后将 `work_logs.sync_status` 标记为 `PENDING`，UI 展示待同步、失败、冲突或已同步状态。
 - 删除记工只写入 `deleted_at` 并创建 `DELETE` 同步操作，不硬删除历史记录。
 - 重复规则在本地保存前和 API 写入前都执行：同一 `worker_id + work_date` 只允许一条未删除记录。
-- 当前实现只负责创建同步队列，后台推送、重试和冲突合并仍由后续 sync 模块实现；冲突不得静默覆盖。
+- 当前实现由 sync 模块负责推送、重试、冲突记录和显式解决；冲突不得静默覆盖。
 
 ## 当前实现：Dashboard 本地只读统计
 
@@ -199,7 +202,8 @@
 - API 会比较 `baseServerVersion` 和服务端当前 `serverVersion`；不一致时返回 `CONFLICT` 和服务端记录快照。
 - 移动端收到 `CONFLICT` 后，将对应业务记录标记为 `CONFLICT`，并写入 `sync_conflicts`，不自动覆盖本地或云端。
 - 拉取时，如果本地同一实体仍有 `PENDING`、`FAILED` 或 `CONFLICT` 队列项，拉取结果不会直接覆盖本地记录，而是写入冲突。
-- 首版只实现冲突暴露和保守阻断，不实现自动合并、选择本地覆盖云端或云端覆盖本地。
+- 当前移动端同步状态页展示未解决冲突、本地与云端内容、版本号及原因；用户可显式选择保留本地并重试，或采用云端版本。系统不自动合并或覆盖。
+- 记工审计事件随角色可见的记工数据从 API 拉取并写入本地 SQLite，供审计页离线查看。
 
 ### 权限边界
 
@@ -214,3 +218,20 @@
 - 恢复会清空当前公司的活跃 `sync_operations`，避免旧 `clientMutationId` 或旧 payload 被后续同步误推送。
 - 恢复后的 `PENDING` 和 `FAILED` 业务记录转为 `LOCAL_ONLY`，不会被当前同步服务自动当作待推送记录。
 - 如需把恢复数据写入云端，后续必须设计显式云恢复策略，不能由普通后台同步隐式覆盖。
+
+## 当前实现补充：记工审计同步
+
+- work_logs 的 CREATE、UPDATE、DELETE mutation 在 payload 中携带稳定 auditEvent.id、batchId 和 reason；worker/company/operator/时间及前后值由服务端当前身份和持久化记录生成。
+- 移动端本地写入 work_logs、work_log_audit_events 与 sync_operations 使用同一 SQLite transaction；任一步失败都回滚该条记录。
+- 服务端 work_logs 与 work_log_audit_events 使用同一 PostgreSQL transaction；sync_operations 幂等处理另按 clientMutationId 记录结果。
+- POST /api/work-logs/batch 接受 workerIds 与 workDates 的交叉组合。每条记录独立提交，响应列出 created、skipped、failed；跳过和失败包含工人、日期及原因。
+- 历史日期、批量、多日、修改和删除都在业务层校验至少 5 个有效字符的补记原因；API 也会独立校验，普通 remark 不作补记原因。
+- 拉取响应包括 workLogAuditEvents，并按当前成员可见工人过滤。相同审计事件 ID 在本地只插入一次。
+- 同步状态页列出本地冲突，用户可明确选择保留本地后以最新 serverVersion 重试，或采用云端数据；采用云端会将关联待同步操作关闭为已处理。
+
+## 当前 PostgreSQL migrations
+
+- apps/api/src/db/migrate.ts 通过 worklog_schema_migrations 记录已执行文件，按文件名依次执行事务。
+- 0001_initial_schema.sql 提供表与枚举基线；0002_work_log_audit.sql 增加审计事件表和活动 worker/date 唯一索引。
+- 0002 检查既有重复记录；发现后失败并停止，不删除或覆盖业务数据。
+- 本轮在隔离的 PGlite PostgreSQL 测试库运行迁移和 API repository 测试，没有使用生产 DATABASE_URL。

@@ -106,9 +106,9 @@ describe("local-first sync API", () => {
     process.env.ALLOW_DEV_VERIFICATION_CODE = "true";
     await companiesRepository.resetForTests();
     await authRepository.resetForTests();
-    workersRepository.resetForTests();
-    workLogsRepository.resetForTests();
-    syncRepository.resetForTests();
+    await workersRepository.resetForTests();
+    await workLogsRepository.resetForTests();
+    await syncRepository.resetForTests();
   });
 
   it("applies worker mutations idempotently and pulls visible records", async () => {
@@ -291,7 +291,8 @@ describe("local-first sync API", () => {
         companyId: created.company.id,
         workerId: ownWorker.json().id,
         workDate: "2026-05-01",
-        workUnit: WorkUnit.FULL_DAY
+        workUnit: WorkUnit.FULL_DAY,
+        correctionReason: "补录班组实际出勤"
       }
     });
     await app.inject({
@@ -302,7 +303,8 @@ describe("local-first sync API", () => {
         companyId: created.company.id,
         workerId: otherWorker.json().id,
         workDate: "2026-05-01",
-        workUnit: WorkUnit.FULL_DAY
+        workUnit: WorkUnit.FULL_DAY,
+        correctionReason: "补录班组实际出勤"
       }
     });
 
@@ -345,6 +347,108 @@ describe("local-first sync API", () => {
     expect(illegalPush.statusCode).toBe(200);
     expect(illegalPush.json().results[0].status).toBe("FAILED");
     expect(illegalPush.json().results[0].errorCode).toBe("PERMISSION_DENIED");
+
+    await app.close();
+  });
+
+  it("requires reason for historical sync and pulls auditable events", async () => {
+    const app = await createApiApp({ logger: false });
+    const main = await registerUser(app, "13800138000");
+    const created = await createCompany(app, main.token);
+    const worker = await app.inject({
+      method: "POST",
+      url: "/api/workers",
+      headers: { authorization: "Bearer " + main.token },
+      payload: { companyId: created.company.id, name: "Audit Worker" }
+    });
+    expect(worker.statusCode).toBe(201);
+    const workerId = worker.json<{ id: string }>().id;
+    const workLogId = "worklog_sync_audit_001";
+    const auditMeta = {
+      id: "worklog_audit_sync_001",
+      batchId: "batch_sync_audit_001",
+      reason: "根据现场签字考勤表补录"
+    };
+    const commonPayload = {
+      companyId: created.company.id,
+      workerId,
+      workDate: "2026-08-12",
+      workUnit: WorkUnit.FULL_DAY,
+      remark: null,
+      createdBy: main.user.id,
+      updatedBy: main.user.id,
+      createdAt: "2026-08-12T08:00:00.000Z",
+      updatedAt: "2026-08-12T08:00:00.000Z",
+      deletedAt: null
+    };
+    const missingReason = await app.inject({
+      method: "POST",
+      url: "/api/sync/push",
+      headers: { authorization: "Bearer " + main.token },
+      payload: {
+        companyId: created.company.id,
+        mutations: [{
+          clientMutationId: "mutation_worklog_no_reason_001",
+          companyId: created.company.id,
+          entityType: "work_logs",
+          entityId: "worklog_sync_no_reason_001",
+          operation: "CREATE",
+          baseServerVersion: 0,
+          payload: {
+            ...commonPayload,
+            id: "worklog_sync_no_reason_001",
+            auditEvent: { id: "audit_no_reason_001" }
+          }
+        }]
+      }
+    });
+    expect(missingReason.statusCode).toBe(200);
+    expect(missingReason.json().results[0].status).toBe("FAILED");
+    expect(missingReason.json().results[0].errorCode).toBe("CORRECTION_REASON_REQUIRED");
+
+    const pushed = await app.inject({
+      method: "POST",
+      url: "/api/sync/push",
+      headers: { authorization: "Bearer " + main.token },
+      payload: {
+        companyId: created.company.id,
+        mutations: [{
+          clientMutationId: "mutation_worklog_audit_001",
+          companyId: created.company.id,
+          entityType: "work_logs",
+          entityId: workLogId,
+          operation: "CREATE",
+          baseServerVersion: 0,
+          payload: {
+            ...commonPayload,
+            id: workLogId,
+            auditEvent: auditMeta
+          }
+        }]
+      }
+    });
+    expect(pushed.statusCode).toBe(200);
+    expect(pushed.json().results[0].status).toBe("APPLIED");
+
+    const pull = await app.inject({
+      method: "GET",
+      url: "/api/sync/pull?companyId=" + created.company.id,
+      headers: { authorization: "Bearer " + main.token }
+    });
+    const event = pull.json().workLogAuditEvents.find(
+      (item: { id: string }) => item.id === auditMeta.id
+    );
+    expect(event).toMatchObject({
+      companyId: created.company.id,
+      workLogId,
+      batchId: auditMeta.batchId,
+      operatorId: main.user.id,
+      targetWorkerId: workerId,
+      workDate: "2026-08-12",
+      operationType: "CREATE",
+      beforeValue: null,
+      reason: auditMeta.reason
+    });
 
     await app.close();
   });

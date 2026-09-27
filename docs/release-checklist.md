@@ -19,18 +19,22 @@
 
 - [x] API auth 仓储具备 `AUTH_REPOSITORY_MODE=postgres` 持久化路径；仍需真实 PostgreSQL 集成验证。
 - [x] API company/member/invitation 仓储具备 `COMPANY_REPOSITORY_MODE=postgres` 持久化路径；仍需真实 PostgreSQL 集成验证。
-- [ ] API worker、work-log、sync 仓储使用 PostgreSQL 等持久化存储，或当前构建明确标记为非生产内存模式。
-- [ ] 移动端 worker 与 work-log 本地 mutation 在同一个事务内写入业务数据和 `sync_operations`。
-- [ ] 修改密码导致旧 token 失效后，移动端任意 401、`SESSION_INVALID` 或 `TOKEN_INVALID` 都会强制重新登录。
-- [ ] 同步冲突有明确的用户可见处理路径，或发布说明明确标注当前仅支持冲突状态展示。
+- [x] API worker、work-log、sync 仓储具备 `BUSINESS_REPOSITORY_MODE=postgres` 持久化路径；仍需真实 PostgreSQL 集成验证。
+- [x] 移动端 worker 与 work-log 本地 mutation 在同一个事务内写入业务数据和 `sync_operations`。
+- [x] 修改密码导致旧 token 失效后，移动端公司协作与同步路径收到 `SESSION_INVALID` 或 `TOKEN_INVALID` 会强制重新登录。
+- [x] 同步冲突有明确用户处理路径：保留本地并重试，或明确使用云端版本。
 - [ ] 移动端回归测试覆盖 auth 状态、角色可见性、本地 SQLite mutation、同步队列、导出、备份和关键 UX 状态。
-- [ ] 真机或生产构建配置 `EXPO_PUBLIC_API_BASE_URL`，不得依赖 `http://127.0.0.1:3000`。
+- [x] 构建配置已要求真机或生产构建显式设置 `EXPO_PUBLIC_API_BASE_URL`，且 release 构建不得依赖 `http://127.0.0.1:3000`。
 - [ ] 导出文案与真实文件格式一致：CSV（Excel 可打开）或真实 `.xlsx`。
-- [ ] `.env.example` 或等效发布配置文档已列出 `EXPO_PUBLIC_API_BASE_URL`、`PORT`、`HOST`、验证码开发开关、`DATABASE_URL`、`AUTH_REPOSITORY_MODE` 和 `COMPANY_REPOSITORY_MODE`。
+- [ ] `.env.example` 或等效发布配置文档已列出 `EXPO_PUBLIC_API_BASE_URL`、`PORT`、`HOST`、验证码开发开关、`DATABASE_URL`、`AUTH_REPOSITORY_MODE`、`COMPANY_REPOSITORY_MODE` 和 `BUSINESS_REPOSITORY_MODE`。
 - [ ] `AUTH_REPOSITORY_MODE=postgres` 在连接真实 PostgreSQL 时通过账号注册、登录、改密和旧会话失效验证。
 - [ ] `COMPANY_REPOSITORY_MODE=postgres` 在连接真实 PostgreSQL 时通过公司创建、邀请、接受邀请、成员列表、角色变更和成员移除验证。
+- [ ] `BUSINESS_REPOSITORY_MODE=postgres` 在连接真实 PostgreSQL 时通过工人 CRUD、记工 CRUD、sync 幂等与冲突验证。
+- [x] API `statistics`、`exports`、`backups` 不再是纯状态壳，已具备真实服务接口和自动化测试。
 - [ ] 生产环境明确禁止开启 `ALLOW_DEV_VERIFICATION_CODE`。
 - [ ] 移动端 release 构建流程已存在并验证，不能只依赖 `expo start` 开发命令。
+- [x] work-log batch endpoint、补记原因校验、审计事件和活跃 worker/date 唯一 migration 已在隔离 PGlite PostgreSQL 测试库通过 API/migration 检查。
+- [ ] PGlite 测试不代替标准 PostgreSQL server 部署环境验证或生产数据库验证。
 
 ## 3. 工程检查
 
@@ -43,6 +47,7 @@
 - [ ] 移动端 Expo 启动命令通过。
 - [ ] 移动端 iOS/Android release 构建命令或 EAS 构建流程通过。
 - [ ] 数据库迁移生成和应用流程通过。
+- [x] corepack pnpm db:migrate 已成功应用 0001 与 0002 到隔离 PostgreSQL 测试库。
 
 ## 4. 账号与安全
 
@@ -82,6 +87,9 @@
 
 - [ ] 单人记工通过。
 - [ ] 批量记工通过。
+- [x] 单人多日、多人单日、多人多日的 shared/API/service 用例通过。
+- [x] 批量重复项不覆盖并返回明确跳过结果；逐条失败带工人、日期及原因。
+- [x] 记工审计含操作人、时间、目标、前后值、操作类型和原因。
 - [ ] 历史补工通过。
 - [ ] 编辑记工通过。
 - [ ] 删除记工通过并需要确认。
@@ -136,6 +144,7 @@
 - [ ] 手动同步通过。
 - [ ] 失败同步状态可见。
 - [ ] 同步冲突进入 `CONFLICT`，不会静默覆盖。
+- [x] 冲突处理 UI 支持保留本地并重试、使用云端版本。
 - [ ] 同步 pull 尊重角色可见性。
 - [ ] 同步 push 执行 API 权限校验。
 - [ ] 软删除能在设备间传播。

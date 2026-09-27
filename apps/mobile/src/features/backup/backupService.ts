@@ -56,6 +56,7 @@ function buildPreview(backup: LocalBackupFileInput): BackupPreview {
     companyName: backup.company.name,
     workerCount: backup.data.workers.length,
     workLogCount: backup.data.workLogs.length,
+    workLogAuditEventCount: backup.data.workLogAuditEvents.length,
     syncOperationCount: backup.data.syncOperations.length,
     syncConflictCount: backup.data.syncConflicts.length,
     backupMetadataCount: backup.data.backupMetadata.length,
@@ -70,6 +71,7 @@ function createEntityCounts(preview: BackupPreview): Record<string, number> {
   return {
     workers: preview.workerCount,
     workLogs: preview.workLogCount,
+    workLogAuditEvents: preview.workLogAuditEventCount,
     syncOperations: preview.syncOperationCount,
     syncConflicts: preview.syncConflictCount,
     backupMetadata: preview.backupMetadataCount
@@ -89,6 +91,7 @@ function assertInternalCompanyScope(backup: LocalBackupFileInput): void {
   const hasOutOfScopeRecord =
     backup.data.workers.some((worker) => worker.company_id !== companyId) ||
     backup.data.workLogs.some((workLog) => workLog.company_id !== companyId) ||
+    backup.data.workLogAuditEvents.some((event) => event.company_id !== companyId) ||
     backup.data.syncOperations.some(
       (operation) => operation.company_id !== companyId
     ) ||
@@ -114,12 +117,12 @@ export const backupService = {
     const firstSnapshot = await localBackupRepository.readBackupData(context.companyId);
     const draftBackup = localBackupFileSchema.parse({
       format: "worklog-local-backup",
-      version: 1,
+      version: 2,
       createdAt,
       restoreMode: "LOCAL_REPLACE_NO_CLOUD_PUSH",
       app: {
         name: "worklog-platform",
-        schemaVersion: 1
+        schemaVersion: 2
       },
       company: {
         id: context.companyId,
